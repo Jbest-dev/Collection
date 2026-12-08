@@ -1,0 +1,344 @@
+'use strict';
+{
+/* ================= outils ================= */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const norm = n => String(n || '').split('//')[0].normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[’'`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const plural = (n, w) => n + ' ' + w + (n > 1 ? 's' : '');
+const BASICS = new Set(['plains', 'island', 'swamp', 'mountain', 'forest', 'wastes'].flatMap(b => [b, 'snow covered ' + b]));
+const safeUrl = u => (typeof u === 'string' && u.startsWith('https://')) ? u : '';
+
+/* ================= stockage ================= */
+const KEY = 'mtg-collection-v1';
+let state = { cards: {}, decks: {} };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.cards) state = { cards: s.cards || {}, decks: s.decks || {} }; } catch (e) {}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); }
+  catch (e) { $('scanmsg').className = 'status err'; $('scanmsg').textContent = 'Stockage plein ou bloqué : exporte ta collection.'; }
+  renderStats();
+}
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+function addCard(c, qty = 1) {
+  const k = norm(c.name); if (!k || qty <= 0) return;
+  const cur = state.cards[k];
+  state.cards[k] = { name: c.name, qty: (cur ? cur.qty : 0) + qty, img: c.img || (cur && cur.img) || '', fr: c.fr || (cur && cur.fr) || '' };
+}
+function setQty(k, qty) { if (!state.cards[k]) return; if (qty <= 0) delete state.cards[k]; else state.cards[k].qty = qty; save(); renderColl(); }
+function reserved(exclude) {
+  const r = {};
+  for (const id in state.decks) {
+    const d = state.decks[id]; if (!d.built || id === exclude) continue;
+    for (const l of d.lines || []) { const k = norm(l.n); if (BASICS.has(k)) continue; (r[k] = r[k] || { n: 0, decks: [] }).n += Number(l.q) || 1; if (!r[k].decks.includes(d.name)) r[k].decks.push(d.name); }
+  }
+  return r;
+}
+
+/* ================= Scryfall ================= */
+const SF = 'https://api.scryfall.com';
+let sfLast = 0;
+async function sf(path, opts = {}) {
+  const wait = sfLast + 110 - Date.now(); if (wait > 0) await sleep(wait); sfLast = Date.now();
+  const r = await fetch(SF + path, { ...opts, headers: { Accept: 'application/json', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+  if (r.status === 404) return null;
+  if (r.status === 429) { await sleep(1000); return sf(path, opts); }
+  if (!r.ok) throw new Error('scryfall ' + r.status);
+  return r.json();
+}
+function pick(card) {
+  const face = card.image_uris ? card : (card.card_faces && card.card_faces[0]) || {};
+  const iu = face.image_uris || {};
+  const name = card.card_faces && card.layout !== 'split' ? card.card_faces[0].name : card.name;
+  const printed = card.printed_name || (card.card_faces && card.card_faces[0].printed_name) || '';
+  return { name, img: safeUrl(iu.normal || iu.small || ''), fr: printed && norm(printed) !== norm(name) ? printed : '' };
+}
+/* Retrouve une carte depuis un texte : nom anglais approché, puis nom imprimé (français ou autre langue). */
+async function resolve(text) {
+  const t = String(text).replace(/\s+/g, ' ').trim(); if (t.length < 2) return null;
+  const c = await sf('/cards/named?fuzzy=' + encodeURIComponent(t));
+  if (c && c.object === 'card') return pick(c);
+  const q = encodeURIComponent(t + ' lang:any');
+  const s = await sf('/cards/search?include_multilingual=true&unique=prints&q=' + q);
+  if (s && s.data && s.data.length) {
+    const exact = s.data.find(x => norm(x.printed_name) === norm(t)) || s.data[0];
+    const p = pick(exact);
+    if (p.img === '' || exact.lang !== 'en') { const en = await sf('/cards/named?exact=' + encodeURIComponent(p.name)); if (en) { const e = pick(en); e.fr = p.fr; return e; } }
+    return p;
+  }
+  return null;
+}
+/* Résout une liste : lot de 75 noms exacts, puis une recherche par carte pour le reste. */
+async function resolveMany(lines, onProgress) {
+  const out = [], todo = [];
+  for (let i = 0; i < lines.length; i += 75) {
+    const chunk = lines.slice(i, i + 75);
+    const r = await sf('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers: chunk.map(l => ({ name: l.n.split(' // ')[0] })) }) });
+    const found = new Map(((r && r.data) || []).map(c => [norm(pick(c).name), c]));
+    for (const l of chunk) { const c = found.get(l.k); if (c) out.push({ ...pick(c), qty: l.q, ok: true }); else todo.push(l); }
+    onProgress && onProgress(out.length, lines.length);
+  }
+  for (const l of todo) {
+    let c = null; try { c = await resolve(l.n); } catch (e) {}
+    out.push(c ? { ...c, qty: l.q, ok: true, from: l.n } : { name: l.n, qty: l.q, ok: false });
+    onProgress && onProgress(out.length, lines.length);
+  }
+  return out;
+}
+
+/* ================= listes texte ================= */
+function csvCells(line) { const o = []; let cur = '', q = false; for (const ch of line) { if (ch === '"') { q = !q; continue; } if (ch === ',' && !q) { o.push(cur); cur = ''; continue; } cur += ch; } o.push(cur); return o.map(s => s.trim()); }
+function parseList(txt) {
+  const lines = String(txt).split(/\r?\n/), map = new Map();
+  const head = csvCells(lines[0] || '').map(s => s.toLowerCase());
+  const ci = head.findIndex(h => ['count', 'quantity', 'qty'].includes(h)), ni = head.findIndex(h => h === 'name' || h === 'card name');
+  const csv = ci >= 0 && ni >= 0;
+  for (let i = csv ? 1 : 0; i < lines.length; i++) {
+    let l = lines[i].trim(), q = 1, n = l; if (!l || /^(\/\/|#)/.test(l)) continue;
+    if (csv) { const c = csvCells(l); q = parseInt(c[ci], 10) || 1; n = c[ni] || ''; }
+    else {
+      if (/^(commander|commandant|deck|main|mainboard|sideboard|maybeboard|companion|creatures?|lands?|instants?|sorcer(y|ies)|artifacts?|enchantments?|planeswalkers?|battles?|tokens?|other)\s*:?\s*(\(\d+\))?$/i.test(l)) continue;
+      const m = l.match(/^(\d+)\s*x?\s+(.+)$/i); if (m) { q = +m[1]; n = m[2]; }
+      n = n.replace(/\s+\*[A-Za-z]+\*/g, '').replace(/\s+\([A-Za-z0-9]{2,6}\)(\s+[\w-]+)?\s*$/, '').replace(/\s+\[[^\]]*\]\s*$/, '').replace(/\s+#\S+/g, '').trim();
+    }
+    const k = norm(n); if (!k) continue;
+    const e = map.get(k); if (e) e.q += q; else map.set(k, { q, n: n.trim(), k });
+  }
+  return [...map.values()];
+}
+
+/* ================= rendu ================= */
+function renderStats() {
+  let t = 0, u = 0; for (const k in state.cards) { t += state.cards[k].qty; u++; }
+  $('s-total').textContent = t; $('s-uniq').textContent = u;
+  $('s-decks').textContent = Object.values(state.decks).filter(d => d.built).length;
+}
+function renderColl() {
+  const q = norm($('q').value), res = reserved(null);
+  const keys = Object.keys(state.cards).sort((a, b) => state.cards[a].name.localeCompare(state.cards[b].name));
+  const shown = keys.filter(k => !q || k.includes(q) || norm(state.cards[k].fr).includes(q));
+  if (!keys.length) { $('cmeta').textContent = ''; $('clist').innerHTML = '<li class="empty"><b>Ta collection est vide</b>Scanne une carte ou colle une liste depuis l’onglet Scanner.</li>'; return; }
+  const s = shown.length > 1 ? 's' : '';
+  $('cmeta').textContent = shown.length + ' carte' + s + (q ? ' trouvée' + s : ' différente' + s) + (shown.length > 300 ? ', 300 affichées : affine ta recherche.' : '');
+  $('clist').innerHTML = shown.slice(0, 300).map(k => {
+    const c = state.cards[k], r = res[k];
+    return '<li class="item" data-k="' + esc(k) + '">' + (c.img ? '<img class="th" loading="lazy" src="' + esc(c.img) + '" alt="">' : '<span class="th"></span>') +
+      '<span class="nm">' + esc(c.name) + '</span><span class="step"><button data-d="-1" aria-label="Retirer un exemplaire">−</button><b>' + c.qty + '</b><button data-d="1" aria-label="Ajouter un exemplaire">+</button></span>' +
+      '<span class="sub">' + (c.fr ? esc(c.fr) + ' ' : '') + (r ? r.decks.map(d => '<span class="chip">' + esc(d) + '</span>').join('') + (r.n >= c.qty ? 'toutes prises' : '') : '') + '</span></li>';
+  }).join('') || '<li class="empty">Aucune carte ne correspond.</li>';
+}
+let review = [];
+function renderReview() {
+  $('review').hidden = !review.length;
+  $('revlist').innerHTML = review.map((r, i) => '<li class="item" data-i="' + i + '">' + (r.img ? '<img class="th" loading="lazy" src="' + esc(r.img) + '" alt="">' : '<span class="th"></span>') +
+    '<span class="nm">' + esc(r.name) + '</span><span class="step"><button data-d="-1" aria-label="Moins">−</button><b>' + r.qty + '</b><button data-d="1" aria-label="Plus">+</button></span>' +
+    '<span class="sub">' + (r.ok ? (r.from && norm(r.from) !== norm(r.name) ? 'depuis « ' + esc(r.from) + ' » · ' : '') + (state.cards[norm(r.name)] ? 'déjà ' + state.cards[norm(r.name)].qty + ' en collection' : 'nouvelle') : '<span class="flag">introuvable sur Scryfall, ne sera pas ajoutée</span>') + '</span></li>').join('');
+  const n = review.filter(r => r.ok).reduce((s, r) => s + r.qty, 0);
+  $('b-add').textContent = 'Ajouter ' + plural(n, 'carte'); $('b-add').disabled = !n;
+}
+function renderDecks() {
+  const ids = Object.keys(state.decks).sort((a, b) => String(state.decks[a].name).localeCompare(String(state.decks[b].name)));
+  $('dl').innerHTML = ids.map(id => {
+    const d = state.decks[id], n = (d.lines || []).reduce((s, l) => s + (Number(l.q) || 1), 0);
+    return '<li class="item" data-id="' + esc(id) + '"><span></span><span class="nm">' + esc(d.name) + ' <small class="hint">' + n + ' cartes</small></span>' +
+      '<span class="step"><label class="check"><input type="checkbox" data-a="built"' + (d.built ? ' checked' : '') + '> construit</label></span>' +
+      '<span class="sub row"><button class="btn" data-a="open">Ouvrir</button><button class="btn danger" data-a="del">Supprimer</button></span></li>';
+  }).join('') || '<li class="empty">Aucun deck enregistré pour l’instant.</li>';
+}
+
+/* ================= comparaison ================= */
+let curDeck = null;
+function compare() {
+  const lines = parseList($('dlist').value), box = $('result');
+  box.hidden = false;
+  if (!lines.length) { box.innerHTML = '<p class="empty">Colle d’abord une decklist, une carte par ligne.</p>'; return; }
+  const res = reserved(curDeck), g = { miss: [], used: [], ok: [], basic: [] }; let need = 0, have = 0;
+  for (const l of lines) {
+    if (BASICS.has(l.k)) { g.basic.push(l); continue; }
+    const own = state.cards[l.k] ? state.cards[l.k].qty : 0, r = res[l.k], free = Math.max(0, own - (r ? r.n : 0)); need += l.q;
+    if (free >= l.q) { have += l.q; g.ok.push(l); }
+    else if (own >= l.q) { have += l.q; g.used.push({ ...l, decks: r.decks }); }
+    else { have += own; g.miss.push({ ...l, m: l.q - own, own }); }
+  }
+  const missN = g.miss.reduce((s, l) => s + l.m, 0), usedN = g.used.reduce((s, l) => s + l.q, 0), okN = need - missN - usedN;
+  const pct = v => need ? (v / need * 100).toFixed(2) + '%' : '0';
+  const li = (l, x) => '<li><span class="q">' + (l.m || l.q) + '</span> ' + esc(l.n) + (x ? ' <small>' + x + '</small>' : '') + '</li>';
+  const grp = (c, t, a, f) => a.length ? '<div class="grp ' + c + '"><h3>' + t + '</h3><ul class="lines">' + a.map(f).join('') + '</ul></div>' : '';
+  box.innerHTML = '<div class="verdict"><b>' + have + ' / ' + need + '</b><span>' + (missN ? plural(missN, 'carte') + ' à trouver' : 'Tu as tout !') + (usedN ? ', ' + usedN + ' déjà dans un autre deck' : '') + '</span></div>' +
+    '<div class="bar" aria-hidden="true"><i style="width:' + pct(okN) + ';background:var(--ok)"></i><i style="width:' + pct(usedN) + ';background:var(--used)"></i><i style="width:' + pct(missN) + ';background:var(--miss)"></i></div>' +
+    '<div class="row">' + (missN ? '<button class="btn" id="b-copymiss">Copier les manquantes</button>' : '') + '<button class="btn main" id="b-save">' + (curDeck ? 'Mettre à jour le deck' : 'Enregistrer ce deck') + '</button></div>' +
+    '<p class="status" id="cmpmsg" role="status"></p>' +
+    grp('miss', 'Manquantes', g.miss, l => li(l, l.own ? '(tu en as ' + l.own + ')' : '')) +
+    grp('used', 'Possédées mais prises par un deck construit', g.used, l => li(l, 'dans ' + esc(l.decks.join(', ')))) +
+    grp('ok', 'Possédées et libres', g.ok, l => li(l)) +
+    grp('basic', 'Terrains de base (ignorés)', g.basic, l => li(l));
+  if ($('b-copymiss')) $('b-copymiss').onclick = () => copy(g.miss.map(l => l.m + ' ' + l.n).join('\n'), 'cmpmsg', 'Liste des manquantes copiée.');
+  $('b-save').onclick = () => {
+    const id = curDeck || ('d' + Date.now().toString(36));
+    state.decks[id] = { name: $('dname').value.trim() || 'Deck sans nom', lines: lines.map(l => ({ q: l.q, n: l.n })), built: state.decks[id] ? !!state.decks[id].built : false, updated: Date.now() };
+    curDeck = id; save(); renderDecks(); $('cmpmsg').textContent = 'Deck enregistré.';
+  };
+}
+async function copy(txt, msgId, ok) {
+  try { await navigator.clipboard.writeText(txt); $(msgId).textContent = ok; }
+  catch (e) { $(msgId).textContent = 'Copie impossible : sélectionne le texte à la main.'; }
+}
+
+/* ================= scanner ================= */
+let stream = null, worker = null, workerLoading = null, current = null, session = [];
+async function getWorker() {
+  if (worker) return worker;
+  if (!workerLoading) workerLoading = (async () => {
+    if (!window.Tesseract) await new Promise((ok, ko) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'; s.onload = ok; s.onerror = ko; document.head.appendChild(s); });
+    const w = await Tesseract.createWorker(['eng', 'fra']);
+    await w.setParameters({ tessedit_pageseg_mode: '7' });
+    worker = w; return w;
+  })().catch(e => { workerLoading = null; throw e; });
+  return workerLoading;
+}
+async function openCam() {
+  const msg = $('scanmsg'); msg.className = 'status';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { msg.className = 'status err'; msg.textContent = 'Caméra indisponible ici : utilise « Prendre une photo ».'; return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    const v = $('video'); v.srcObject = stream; await v.play();
+    $('cam-off').hidden = true; $('band').hidden = false; $('cam-bar').hidden = false;
+    const track = stream.getVideoTracks()[0], caps = track.getCapabilities ? track.getCapabilities() : {};
+    $('b-torch').hidden = !caps.torch;
+    msg.textContent = 'Préparation de la lecture…'; getWorker().then(() => { if (msg.textContent.startsWith('Préparation')) msg.textContent = 'Prêt. Aligne le nom dans le cadre.'; }).catch(() => { msg.className = 'status err'; msg.textContent = 'Le module de lecture n’a pas pu se charger (connexion ?).'; });
+  } catch (e) { msg.className = 'status err'; msg.textContent = 'Accès à la caméra refusé. Autorise-la dans les réglages du navigateur, ou utilise « Prendre une photo ».'; }
+}
+function closeCam() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; $('video').srcObject = null; $('cam-off').hidden = false; $('band').hidden = true; $('cam-bar').hidden = true; }
+/* Découpe dans l'image vidéo la zone sous le cadre (object-fit: cover). */
+function grabBand() {
+  const v = $('video'), box = $('cam').getBoundingClientRect(), band = $('band').getBoundingClientRect();
+  const vw = v.videoWidth, vh = v.videoHeight, sc = Math.max(box.width / vw, box.height / vh);
+  const ox = (box.width - vw * sc) / 2, oy = (box.height - vh * sc) / 2;
+  const sx = (band.left - box.left - ox) / sc, sy = (band.top - box.top - oy) / sc, sw = band.width / sc, sh = band.height / sc;
+  return toCanvas(v, sx, sy, sw, sh);
+}
+function toCanvas(src, sx, sy, sw, sh) {
+  const scale = Math.min(3, Math.max(1, 90 / sh)), cv = document.createElement('canvas');
+  cv.width = Math.round(sw * scale); cv.height = Math.round(sh * scale);
+  const x = cv.getContext('2d', { willReadFrequently: true }); x.filter = 'grayscale(1) contrast(1.6)';
+  x.drawImage(src, sx, sy, sw, sh, 0, 0, cv.width, cv.height); return cv;
+}
+function cleanOcr(t) {
+  const lines = String(t).split('\n').map(l => l.replace(/[^A-Za-zÀ-ÿ0-9',\-’ ]/g, ' ').replace(/\s+/g, ' ').trim()).filter(l => l.length >= 3);
+  lines.sort((a, b) => b.replace(/[^A-Za-zÀ-ÿ]/g, '').length - a.replace(/[^A-Za-zÀ-ÿ]/g, '').length);
+  return (lines[0] || '').replace(/^[^A-Za-zÀ-ÿ]+|[^A-Za-zÀ-ÿ]+$/g, '');
+}
+async function readCanvas(cv) {
+  const msg = $('scanmsg'); msg.className = 'status'; msg.textContent = 'Lecture…'; $('band').classList.add('busy'); $('b-read').disabled = true;
+  try {
+    const w = await getWorker(); const { data } = await w.recognize(cv); const txt = cleanOcr(data.text);
+    if (!txt) { msg.textContent = 'Rien lu. Rapproche la carte et évite les reflets.'; return; }
+    msg.textContent = 'Lu : « ' + txt + ' ». Recherche sur Scryfall…';
+    const c = await resolve(txt);
+    if (!c) { msg.className = 'status err'; msg.textContent = 'Pas de carte trouvée pour « ' + txt + ' ». Réessaie ou cherche-la à la main.'; $('m-name').value = txt; return; }
+    showFound(c, txt); msg.textContent = '';
+  } catch (e) { msg.className = 'status err'; msg.textContent = navigator.onLine ? 'La lecture a échoué, réessaie.' : 'Pas de connexion : la recherche Scryfall a besoin d’internet.'; }
+  finally { $('band').classList.remove('busy'); $('b-read').disabled = false; }
+}
+async function readPhoto(file) {
+  const msg = $('scanmsg'); msg.className = 'status'; msg.textContent = 'Lecture de la photo…';
+  try {
+    const bmp = await createImageBitmap(file);
+    /* Sur une photo de carte entière, le nom est dans le haut : on lit la bande du haut. */
+    const portrait = bmp.height > bmp.width;
+    const cv = portrait ? toCanvas(bmp, bmp.width * .05, bmp.height * .035, bmp.width * .75, bmp.height * .075) : toCanvas(bmp, 0, bmp.height * .35, bmp.width, bmp.height * .3);
+    await readCanvas(cv);
+  } catch (e) { msg.className = 'status err'; msg.textContent = 'Cette photo n’a pas pu être lue.'; }
+}
+function showFound(c, read) {
+  current = c; $('found').hidden = false; $('f-img').src = c.img || ''; $('f-img').hidden = !c.img; $('f-name').textContent = c.name;
+  const own = state.cards[norm(c.name)];
+  $('f-sub').textContent = [c.fr ? 'Version : ' + c.fr : '', own ? 'Tu en as déjà ' + own.qty : 'Pas encore dans ta collection'].filter(Boolean).join(' · ');
+  $('found').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function renderSession() {
+  $('session').hidden = !session.length;
+  const counts = new Map(); session.forEach(c => counts.set(c.name, (counts.get(c.name) || 0) + 1));
+  $('sess').innerHTML = [...counts].reverse().map(([n, q]) => '<li><span class="q">' + q + '</span> ' + esc(n) + '</li>').join('');
+}
+
+/* ================= événements ================= */
+function show(v) {
+  for (const t of document.querySelectorAll('.tabbar button')) t.setAttribute('aria-selected', String(t.dataset.v === v));
+  for (const s of ['scan', 'coll', 'deck']) $('v-' + s).hidden = s !== v;
+  if (v !== 'scan') closeCam();
+  if (v === 'coll') renderColl(); if (v === 'deck') renderDecks();
+  window.scrollTo({ top: 0 });
+}
+document.querySelector('.tabbar').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.v); };
+$('b-cam').onclick = openCam; $('b-camoff').onclick = closeCam;
+$('b-read').onclick = () => { if (stream) readCanvas(grabBand()); };
+let torch = false;
+$('b-torch').onclick = async () => { try { torch = !torch; await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch }] }); } catch (e) {} };
+$('photo').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) readPhoto(f); };
+$('f-add').onclick = () => { if (!current) return; addCard(current, 1); session.push(current); save(); renderSession(); $('found').hidden = true; $('scanmsg').className = 'status'; $('scanmsg').textContent = current.name + ' ajoutée.'; current = null; };
+$('f-no').onclick = () => { $('found').hidden = true; current = null; $('m-name').focus(); };
+$('b-undo').onclick = () => { const c = session.pop(); if (!c) return; const k = norm(c.name); if (state.cards[k]) setQty(k, state.cards[k].qty - 1); save(); renderSession(); };
+
+let acTimer = null, acCtl = null;
+$('m-name').oninput = () => {
+  clearTimeout(acTimer); const v = $('m-name').value.trim(); if (v.length < 2) return;
+  acTimer = setTimeout(async () => {
+    try { acCtl && acCtl.abort(); acCtl = new AbortController();
+      const r = await fetch(SF + '/cards/autocomplete?q=' + encodeURIComponent(v), { signal: acCtl.signal, headers: { Accept: 'application/json' } }); const j = await r.json();
+      $('ac').innerHTML = (j.data || []).slice(0, 12).map(n => '<option value="' + esc(n) + '">').join(''); } catch (e) {}
+  }, 250);
+};
+$('b-find').onclick = async () => {
+  const v = $('m-name').value.trim(), m = $('mmsg'); if (!v) return; m.className = 'status'; m.textContent = 'Recherche…';
+  try { const c = await resolve(v); if (c) { showFound(c, v); m.textContent = ''; $('m-name').value = ''; } else { m.className = 'status err'; m.textContent = 'Aucune carte trouvée pour « ' + v + ' ».'; } }
+  catch (e) { m.className = 'status err'; m.textContent = 'Recherche impossible (connexion ?).'; }
+};
+$('m-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('b-find').click(); } };
+
+$('b-mlist').onclick = async () => {
+  const l = parseList($('m-list').value), m = $('listmsg'); m.className = 'status';
+  if (!l.length) { m.textContent = 'Aucune carte reconnue dans ce texte.'; return; }
+  $('b-mlist').disabled = true;
+  try { const r = await resolveMany(l, (d, t) => { m.textContent = 'Recherche sur Scryfall… ' + d + ' / ' + t; });
+    review = review.concat(r); $('m-list').value = ''; const bad = r.filter(x => !x.ok).length;
+    m.textContent = plural(r.length - bad, 'carte') + ' retrouvée' + (r.length - bad > 1 ? 's' : '') + (bad ? ', ' + bad + ' introuvable' + (bad > 1 ? 's' : '') : '') + '.';
+    renderReview(); $('review').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  catch (e) { m.className = 'status err'; m.textContent = 'Recherche impossible (connexion ?).'; }
+  finally { $('b-mlist').disabled = false; }
+};
+$('revlist').onclick = e => { const b = e.target.closest('button[data-d]'); if (!b) return; const i = +b.closest('.item').dataset.i; review[i].qty += +b.dataset.d; if (review[i].qty <= 0) review.splice(i, 1); renderReview(); };
+$('b-add').onclick = () => { let n = 0; for (const r of review) if (r.ok) { addCard(r, r.qty); n += r.qty; } review = []; save(); renderReview(); $('listmsg').textContent = plural(n, 'carte') + ' ajoutée' + (n > 1 ? 's' : '') + ' à ta collection.'; };
+$('b-cancel').onclick = () => { review = []; renderReview(); };
+
+$('q').oninput = renderColl;
+$('clist').onclick = e => { const b = e.target.closest('button[data-d]'); if (!b) return; const k = b.closest('.item').dataset.k; if (state.cards[k]) setQty(k, state.cards[k].qty + (+b.dataset.d)); };
+$('b-export').onclick = () => {
+  const d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'mtg-collection', version: 1, ...state }, null, 1)], { type: 'application/json' }));
+  a.download = 'collection-magic-' + stamp + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  $('bkmsg').textContent = 'Fichier de sauvegarde téléchargé.';
+};
+let pendingRestore = null;
+$('restore').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return; const m = $('bkmsg');
+  try { const j = JSON.parse(await f.text()); if (!j || typeof j.cards !== 'object') throw 0; pendingRestore = j;
+    m.className = 'status'; m.innerHTML = 'Ce fichier contient ' + Object.keys(j.cards).length + ' cartes différentes et remplacera ta collection actuelle. <button class="btn danger" id="b-restore-ok">Remplacer</button>';
+    $('b-restore-ok').onclick = () => { state = { cards: pendingRestore.cards || {}, decks: pendingRestore.decks || {} }; pendingRestore = null; save(); renderColl(); m.textContent = 'Collection restaurée.'; };
+  } catch (err) { m.className = 'status err'; m.textContent = 'Ce fichier n’est pas une sauvegarde de collection.'; }
+};
+$('b-copy').onclick = () => copy(Object.values(state.cards).sort((a, b) => a.name.localeCompare(b.name)).map(c => c.qty + ' ' + c.name).join('\n'), 'bkmsg', 'Liste copiée.');
+
+$('b-cmp').onclick = compare;
+$('dl').onclick = e => {
+  const b = e.target.closest('[data-a]'); if (!b) return; const id = b.closest('.item').dataset.id, d = state.decks[id]; if (!d) return;
+  if (b.dataset.a === 'built') { d.built = b.checked; save(); }
+  else if (b.dataset.a === 'open') { curDeck = id; $('dname').value = d.name; $('dlist').value = (d.lines || []).map(l => l.q + ' ' + l.n).join('\n'); compare(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  else if (b.dataset.a === 'del') { if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = 'Confirmer ?'; return; } delete state.decks[id]; if (curDeck === id) curDeck = null; save(); renderDecks(); }
+};
+$('dlist').oninput = () => { if (!$('dname').value.trim()) curDeck = null; };
+$('dname').oninput = () => { if (curDeck && state.decks[curDeck] && $('dname').value.trim() !== state.decks[curDeck].name) curDeck = null; };
+
+renderStats(); renderSession();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
