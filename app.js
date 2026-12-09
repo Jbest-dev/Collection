@@ -539,7 +539,7 @@ const cloud = (() => {
 })();
 
 /* ================= amis : affichage ================= */
-let viewFriend = null;
+let viewFriend = null, fvMissingOnly = false;
 function friendsHave(k) { const out = []; const F = cloud.friends; for (const fid in F) { const c = F[fid].cards[k]; if (c && c.n > 0) out.push({ fid, name: F[fid].name, n: c.n }); } return out; }
 function lastCmpShown() { return !!$('dlist').value.trim(); }
 function renderFriends() {
@@ -570,7 +570,10 @@ function renderFriendView() {
   box.hidden = !f; if (!f) return;
   $('fv-name').textContent = f.name;
   const q = norm($('fv-q').value), keys = Object.keys(f.cards).filter(k => !q || k.includes(q)).sort((a, b) => f.cards[a].name.localeCompare(f.cards[b].name));
-  $('fv-cards').innerHTML = keys.slice(0, 200).map(k => { const c = f.cards[k]; return '<li><span class="q">' + c.n + '</span> ' + esc(c.name) + (c.f ? ' <span class="fo on mini">✦ ' + (c.f < c.n ? c.f + ' ' : '') + 'Foil</span>' : '') + (state.cards[k] ? '' : ' <small>tu ne l’as pas</small>') + '</li>'; }).join('') || '<li class="hint">Aucune carte.</li>';
+  const shownK = fvMissingOnly ? keys.filter(k => !state.cards[k]) : keys;
+  $('fv-meta').textContent = shownK.length + ' carte' + (shownK.length > 1 ? 's' : '') + (shownK.length > 200 ? ', 200 affichées : affine ta recherche' : '');
+  $('fv-cards').innerHTML = shownK.slice(0, 200).map(k => { const c = f.cards[k], own = state.cards[k];
+    return '<li class="own-' + (own ? 'y' : 'n') + '"><span class="ow" title="' + (own ? 'Tu l’as (' + own.qty + ')' : 'Tu ne l’as pas') + '" aria-label="' + (own ? 'Tu l’as' : 'Tu ne l’as pas') + '"></span><span class="q">' + c.n + '</span> ' + esc(c.name) + (c.f ? ' <span class="fo on mini">✦ ' + (c.f < c.n ? c.f + ' ' : '') + 'Foil</span>' : '') + '</li>'; }).join('') || '<li class="hint">' + (fvMissingOnly ? 'Tu as déjà toutes ses cartes libres.' : 'Aucune carte.') + '</li>';
   const dk = Object.keys(f.decks).sort((a, b) => String(f.decks[a].name).localeCompare(String(f.decks[b].name)));
   $('fv-decks').innerHTML = dk.map(id => { const d = f.decks[id], n = (d.lines || []).reduce((s, l) => s + (Number(l.q) || 1), 0);
     return '<li class="item" data-d="' + esc(id) + '"><span></span><span class="nm">' + esc(d.name) + ' <small class="hint">' + n + ' cartes' + (d.built ? ' · construit' : '') + '</small></span><span class="step" style="grid-row:1 / span 2"><button class="btn" data-a="cmp" style="width:auto;height:auto">Comparer</button></span></li>'; }).join('') || '<li class="hint">Aucun deck.</li>';
@@ -688,6 +691,7 @@ $('fr-copy').onclick = () => cloud.prof && copy(cloud.prof.code, 'fr-msg', 'Code
 $('fr-reqlist').onclick = e => { const b = e.target.closest('[data-a]'); if (!b) return; const fid = b.closest('.item').dataset.f; b.dataset.a === 'acc' ? cloud.accept(fid) : cloud.decline(fid); };
 $('fr-list').onclick = e => { const b = e.target.closest('[data-a=see]'); if (!b) return; viewFriend = b.closest('.item').dataset.f; $('fv-q').value = ''; renderFriendView(); $('fr-view').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 $('fr-q').oninput = renderWho; $('fv-q').oninput = renderFriendView;
+$('fv-miss').onclick = () => { fvMissingOnly = !fvMissingOnly; $('fv-miss').setAttribute('aria-pressed', String(fvMissingOnly)); renderFriendView(); };
 $('fv-close').onclick = () => { viewFriend = null; renderFriendView(); };
 $('fv-remove').onclick = e => { const b = e.currentTarget; if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = 'Confirmer ?'; return; } b.dataset.c = ''; b.textContent = 'Retirer cet ami'; cloud.removeFriend(viewFriend); viewFriend = null; };
 $('fv-decks').onclick = e => { const b = e.target.closest('[data-a=cmp]'); if (!b) return; const f = cloud.friends[viewFriend], d = f && f.decks[b.closest('.item').dataset.d]; if (!d) return;
