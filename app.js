@@ -542,7 +542,7 @@ const cloud = (() => {
 let viewFriend = null, fvMissingOnly = false;
 /* Nom de carte avec aperçu de l'image au survol (ou au toucher sur téléphone). */
 const imgOk = u => typeof u === 'string' && /^https:\/\/cards\.scryfall\.io\//.test(u);
-const cardName = (n, img) => imgOk(img) ? '<span class="cn" data-img="' + esc(img) + '" tabindex="0">' + esc(n) + '</span>' : esc(n);
+const cardName = (n, img) => imgOk(img) ? '<button type="button" class="cn" data-img="' + esc(img) + '">' + esc(n) + '</button>' : esc(n);
 (() => {
   const pv = document.createElement('img'); pv.className = 'preview'; pv.alt = ''; pv.hidden = true; document.body.appendChild(pv);
   let cur = null;
