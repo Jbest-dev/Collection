@@ -30,11 +30,11 @@
   <div class="cam" id="cam">
     <video id="video" playsinline muted></video>
     <div class="cam-off" id="cam-off">
-      <p>Aligne le nom d’une carte dans le cadre, puis touche « Lire ». Une carte à la fois.</p>
+      <p>Place toute la carte dans le cadre, puis touche « Lire ». L’appli lit le nom et, si la carte en a un, le code d’édition en bas à gauche.</p>
       <button class="btn main big" id="b-cam">Ouvrir la caméra</button>
       <label class="btn big">Prendre une photo<input type="file" id="photo" accept="image/*" capture="environment" hidden></label>
     </div>
-    <div class="band" id="band" hidden><span>Nom de la carte ici</span></div>
+    <div class="band" id="band" hidden><i class="zn"></i><i class="zc"></i><span>Toute la carte dans le cadre</span></div>
   </div>
   <div class="cam-bar" id="cam-bar" hidden>
     <button class="btn" id="b-camoff">Fermer</button>
@@ -52,6 +52,7 @@
     <div class="f-info">
       <p class="f-name" id="f-name"></p>
       <p class="hint" id="f-sub"></p>
+      <div class="fver"><span id="f-ver"></span><button class="btn" id="f-pick">Choisir l’édition</button></div>
       <label class="foilchk"><input type="checkbox" id="f-foil"> <span class="fo on mini">✦ Foil</span> c’est une version foil</label>
       <div class="row"><button class="btn main" id="f-add">Ajouter au lot</button><button class="btn" id="f-no">Ce n’est pas ça</button></div>
     </div>
@@ -185,6 +186,17 @@
   </div>
 </section>
 </main>
+
+<dialog id="picker" aria-labelledby="pk-title">
+  <div class="pk-head"><h2 id="pk-title"></h2><button class="btn" id="pk-close">Fermer</button></div>
+  <div id="pk-vers" hidden>
+    <ul class="list" id="pk-vlist"></ul>
+    <div class="row" style="margin-top:10px"><button class="btn main" id="pk-add">+ Préciser l’édition</button></div>
+  </div>
+  <p class="hint" id="pk-msg"></p>
+  <div class="pk-grid" id="pk-grid"></div>
+  <div class="row" style="margin-top:12px"><button class="btn" id="pk-none">Je ne sais pas / édition inconnue</button></div>
+</dialog>
 
 <nav class="tabbar" role="tablist">
   <button role="tab" data-v="scan" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>Scanner</button>

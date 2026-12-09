@@ -19,16 +19,42 @@ function storeLocal() { try { localStorage.setItem(KEY, JSON.stringify({ ...stat
 function save() { storeLocal(); renderStats(); cloud.push(); }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
+/* Versions (éditions) d'une carte : c.v = { "set:numéro": { set, num, sn, qty, foil } }.
+   c.qty et c.foil restent les totaux ; ce qui n'est attribué à aucune version est « version inconnue ». */
+const vkey = v => v.set + ':' + v.num;
+const verImg = (set, num, size) => 'https://api.scryfall.com/cards/' + encodeURIComponent(set) + '/' + encodeURIComponent(num) + '?format=image&version=' + (size || 'normal');
+const vlist = c => Object.entries(c.v || {}).map(([k, x]) => ({ k, ...x }));
+const unknownQty = c => c.qty - vlist(c).reduce((s, x) => s + x.qty, 0);
+function fixVersions(c) {
+  let over = -unknownQty(c);
+  for (const x of vlist(c).reverse()) {
+    if (over <= 0) break; const t = Math.min(over, x.qty), e = c.v[x.k]; e.qty -= t; over -= t;
+    if ((e.foil || 0) > e.qty) { c.foil = Math.max(0, (c.foil || 0) - (e.foil - e.qty)); e.foil = e.qty; if (!c.foil) delete c.foil; }
+    if (!e.qty) delete c.v[x.k];
+  }
+  let fo = vlist(c).reduce((s, x) => s + (x.foil || 0), 0) - (c.foil || 0);
+  for (const x of vlist(c)) { if (c.v[x.k].foil > c.v[x.k].qty) { fo -= c.v[x.k].foil - c.v[x.k].qty; c.v[x.k].foil = c.v[x.k].qty; } }
+  for (const x of vlist(c).reverse()) { if (fo <= 0) break; const t = Math.min(fo, x.foil || 0); c.v[x.k].foil -= t; fo -= t; }
+  for (const x of vlist(c)) if (!c.v[x.k].foil) delete c.v[x.k].foil;
+  if (c.v && !Object.keys(c.v).length) delete c.v;
+}
+function addVersion(c, v, qty, foil) {
+  c.v = c.v || {}; const k = vkey(v), e = c.v[k] || { set: v.set, num: v.num, sn: v.sn || '', qty: 0 };
+  e.qty += qty; if (foil) e.foil = (e.foil || 0) + foil; c.v[k] = e;
+}
 function addCard(c, qty = 1, foil = 0) {
   const k = norm(c.name); if (!k || qty <= 0) return;
   const cur = state.cards[k], total = (cur ? cur.qty : 0) + qty, fo = Math.min(total, ((cur && cur.foil) || 0) + Math.max(0, foil || 0));
-  state.cards[k] = { name: c.name, qty: total, img: c.img || (cur && cur.img) || '', fr: c.fr || (cur && cur.fr) || '' };
+  const hadV = !!(cur && cur.v && Object.keys(cur.v).length);
+  state.cards[k] = { name: c.name, qty: total, img: (c.set && !hadV ? c.img : '') || (cur && cur.img) || c.img || '', fr: c.fr || (cur && cur.fr) || '' };
+  if (cur && cur.v) state.cards[k].v = JSON.parse(JSON.stringify(cur.v));
+  if (c.set && c.num) addVersion(state.cards[k], c, qty, Math.max(0, foil || 0));
   if (fo > 0) state.cards[k].foil = fo;
   if (c.ci != null && c.rar != null) { state.cards[k].ci = c.ci; state.cards[k].rar = c.rar; } else if (cur && cur.ci != null) { state.cards[k].ci = cur.ci; state.cards[k].rar = cur.rar; }
 }
-function setQty(k, qty) { const c = state.cards[k]; if (!c) return; if (qty <= 0) delete state.cards[k]; else { c.qty = qty; if (c.foil > qty) c.foil = qty; } save(); renderColl(); }
+function setQty(k, qty) { const c = state.cards[k]; if (!c) return; if (qty <= 0) delete state.cards[k]; else { c.qty = qty; if (c.foil > qty) c.foil = qty; fixVersions(c); } save(); renderColl(); }
 /* Nombre d'exemplaires foil : chaque toucher en ajoute un, puis revient à zéro. */
-function cycleFoil(c) { const f = ((c.foil || 0) + 1) % (c.qty + 1); if (f) c.foil = f; else delete c.foil; }
+function cycleFoil(c) { const f = ((c.foil || 0) + 1) % (c.qty + 1); if (f) c.foil = f; else delete c.foil; if (c.v) fixVersions(c); }
 const foilBtn = (c, cls) => '<button class="fo' + (c.foil ? ' on' : '') + (cls ? ' ' + cls : '') + '" data-fo title="Toucher pour indiquer combien sont foil">✦' + (c.foil ? ' Foil' + (c.qty > 1 ? ' ' + c.foil + '/' + c.qty : '') : '') + '</button>';
 function reserved(exclude) {
   const r = {};
@@ -56,7 +82,28 @@ function pick(card) {
   const name = card.card_faces && card.layout !== 'split' ? card.card_faces[0].name : card.name;
   const printed = card.printed_name || (card.card_faces && card.card_faces[0].printed_name) || '';
   const ci = 'WUBRG'.split('').filter(c => (card.color_identity || []).includes(c)).join('');
-  return { name, img: safeUrl(iu.normal || iu.small || ''), fr: printed && norm(printed) !== norm(name) ? printed : '', ci, rar: RAR[card.rarity] ? card.rarity : (card.rarity ? 'other' : '') };
+  return { name, img: safeUrl(iu.normal || iu.small || ''), fr: printed && norm(printed) !== norm(name) ? printed : '', ci, rar: RAR[card.rarity] ? card.rarity : (card.rarity ? 'other' : ''),
+    pv: { set: String(card.set || ''), num: String(card.collector_number || ''), sn: String(card.set_name || '') } };
+}
+/* Impression exacte à partir du code imprimé en bas de la carte (ex. DMU 285 FR). */
+async function byCode(set, num, lang) {
+  const base = '/cards/' + encodeURIComponent(set) + '/' + encodeURIComponent(num);
+  let c = lang && lang !== 'en' ? await sf(base + '/' + encodeURIComponent(lang)) : null;
+  if (!c || c.object !== 'card') c = await sf(base);
+  return c && c.object === 'card' ? c : null;
+}
+/* Toutes les impressions d'une carte, de la plus récente à la plus ancienne. */
+const printsCache = new Map();
+async function prints(name) {
+  if (printsCache.has(name)) return printsCache.get(name);
+  const out = []; let path = '/cards/search?unique=prints&order=released&dir=desc&include_extras=true&q=' + encodeURIComponent('!"' + name.split(' // ')[0] + '"');
+  for (let i = 0; i < 5 && path; i++) {
+    const r = await sf(path); if (!r || !r.data) break;
+    for (const c of r.data) { const p = pick(c), iu = (c.image_uris || (c.card_faces && c.card_faces[0].image_uris) || {});
+      out.push({ set: p.pv.set, num: p.pv.num, sn: p.pv.sn, year: String(c.released_at || '').slice(0, 4), thumb: safeUrl(iu.small || ''), img: safeUrl(iu.normal || '') }); }
+    path = r.has_more && typeof r.next_page === 'string' && r.next_page.startsWith(SF) ? r.next_page.slice(SF.length) : null;
+  }
+  printsCache.set(name, out); return out;
 }
 /* Retrouve une carte depuis un texte : nom anglais approché, puis nom imprimé (français ou autre langue). */
 async function resolve(text) {
@@ -78,9 +125,17 @@ async function resolveMany(lines, onProgress) {
   const out = [], todo = [];
   for (let i = 0; i < lines.length; i += 75) {
     const chunk = lines.slice(i, i + 75);
-    const r = await sf('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers: chunk.map(l => ({ name: l.n.split(' // ')[0] })) }) });
-    const found = new Map(((r && r.data) || []).map(c => [norm(pick(c).name), c]));
-    for (const l of chunk) { const c = found.get(l.k); if (c) out.push({ ...pick(c), qty: l.q, foil: l.f || 0, ok: true }); else todo.push(l); }
+    const ids = []; for (const l of chunk) { ids.push({ name: l.n.split(' // ')[0] }); if (l.set && l.num) ids.push({ set: l.set, collector_number: l.num }); }
+    let data = [];
+    for (let j = 0; j < ids.length; j += 75) { const rr = await sf('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers: ids.slice(j, j + 75) }) }); data = data.concat((rr && rr.data) || []); }
+    const r = { data };
+    const found = new Map(data.map(c => [norm(pick(c).name), c]));
+    const byV = new Map(((r && r.data) || []).map(c => [String(c.set).toLowerCase() + ':' + String(c.collector_number).toLowerCase(), c]));
+    for (const l of chunk) {
+      const cv = l.set && l.num ? byV.get(l.set + ':' + l.num.toLowerCase()) : null;
+      if (cv) { const p = pick(cv); out.push({ ...p, set: p.pv.set, num: p.pv.num, sn: p.pv.sn, qty: l.q, foil: l.f || 0, ok: true }); continue; }
+      const c = found.get(l.k); if (c) out.push({ ...pick(c), qty: l.q, foil: l.f || 0, ok: true }); else todo.push(l);
+    }
     onProgress && onProgress(out.length, lines.length);
   }
   for (const l of todo) {
@@ -104,22 +159,28 @@ function cleanName(n) {
   for (let i = 0; i < 2; i++) n = n.replace(/\s+\([A-Za-z0-9]{2,6}\)(\s+[^\s(]+)?\s*$/, '').trim();
   return n.trim();
 }
-function parseList(txt) {
+/* byVersion : garde séparées les éditions d'une même carte (import en collection). Sinon tout est regroupé par nom (decks). */
+function parseList(txt, byVersion) {
   const lines = String(txt).split(/\r?\n/), map = new Map();
   const head = csvCells(lines[0] || '').map(s => s.toLowerCase());
   const ci = head.findIndex(h => ['count', 'quantity', 'qty'].includes(h)), ni = head.findIndex(h => h === 'name' || h === 'card name'), fi = head.findIndex(h => ['foil', 'finish', 'printing'].includes(h));
+  const si = head.findIndex(h => ['edition', 'set', 'set code', 'edition code'].includes(h)), nni = head.findIndex(h => ['collector number', 'collector_number', 'number', 'card number'].includes(h));
   const csv = ci >= 0 && ni >= 0;
   for (let i = csv ? 1 : 0; i < lines.length; i++) {
-    let l = lines[i].trim(), q = 1, n = l, fo = false; if (!l || /^(\/\/|#)/.test(l)) continue;
-    if (csv) { const c = csvCells(l); q = parseInt(c[ci], 10) || 1; n = c[ni] || ''; fo = fi >= 0 && /^(foil|etched|true|yes|oui|1)$/i.test(c[fi] || ''); }
+    let l = lines[i].trim(), q = 1, n = l, fo = false, set = '', num = ''; if (!l || /^(\/\/|#)/.test(l)) continue;
+    if (csv) { const c = csvCells(l); q = parseInt(c[ci], 10) || 1; n = c[ni] || ''; fo = fi >= 0 && /^(foil|etched|true|yes|oui|1)$/i.test(c[fi] || ''); set = si >= 0 ? (c[si] || '') : ''; num = nni >= 0 ? (c[nni] || '') : ''; }
     else {
       if (/^(commander|commandant|deck|main|mainboard|sideboard|maybeboard|companion|creatures?|lands?|instants?|sorcer(y|ies)|artifacts?|enchantments?|planeswalkers?|battles?|tokens?|other)\s*:?\s*(\(\d+\))?$/i.test(l)) continue;
       const m = l.match(/^(\d+)\s*x?\s+(.+)$/i); if (m) { q = +m[1]; n = m[2]; }
       fo = /\*(F|E)\*|\(\s*foil\s*\)/i.test(n);
-      n = cleanName(n.replace(/\s+\(\s*foil\s*\)/i, ''));
+      n = n.replace(/\s+\(\s*foil\s*\)/i, '');
+      const sm = n.match(/\s\(([A-Za-z0-9]{2,6})\)\s*#?([A-Za-z0-9][\w\-★†]*)?/); if (sm) { set = sm[1]; num = sm[2] || ''; }
+      n = cleanName(n);
     }
+    set = String(set).trim().toLowerCase(); num = String(num).trim(); if (!/\d/.test(num)) num = ''; if (!num) set = '';
     const k = norm(n); if (!k) continue;
-    const e = map.get(k); if (e) { e.q += q; e.f += fo ? q : 0; } else map.set(k, { q, n: n.trim(), k, f: fo ? q : 0 });
+    const key = byVersion && set ? k + '|' + set + ':' + num.toLowerCase() : k;
+    const e = map.get(key); if (e) { e.q += q; e.f += fo ? q : 0; } else map.set(key, { q, n: n.trim(), k, f: fo ? q : 0, set: byVersion ? set : '', num: byVersion ? num : '' });
   }
   return [...map.values()];
 }
@@ -150,9 +211,14 @@ function renderColl() {
     const c = state.cards[k], r = res[k];
     return '<li class="item" data-k="' + esc(k) + '">' + (c.img ? '<img class="th" loading="lazy" src="' + esc(c.img) + '" alt="">' : '<span class="th"></span>') +
       '<span class="nm">' + esc(c.name) + '</span><span class="step"><button data-d="-1" aria-label="Retirer un exemplaire">−</button><b>' + c.qty + '</b><button data-d="1" aria-label="Ajouter un exemplaire">+</button></span>' +
-      '<span class="sub">' + foilBtn(c) + ' ' + manaDots(c.ci) + (RAR[c.rar] ? '<span class="rar r-' + esc(c.rar) + '">' + RAR[c.rar] + '</span> ' : '') + (c.fr ? esc(c.fr) + ' ' : '') + (r ? r.decks.map(d => '<span class="chip">' + esc(d) + '</span>').join('') + (r.n >= c.qty ? 'toutes prises' : '') : '') + '</span></li>';
+      '<span class="sub">' + foilBtn(c) + ' ' + verChips(c) + manaDots(c.ci) + (RAR[c.rar] ? '<span class="rar r-' + esc(c.rar) + '">' + RAR[c.rar] + '</span> ' : '') + (c.fr ? esc(c.fr) + ' ' : '') + (r ? r.decks.map(d => '<span class="chip">' + esc(d) + '</span>').join('') + (r.n >= c.qty ? 'toutes prises' : '') : '') + '</span></li>';
   }).join('') || '<li class="empty">Aucune carte ne correspond.</li>';
 }
+const verChips = c => {
+  const vs = vlist(c), unk = unknownQty(c);
+  return vs.map(x => '<button type="button" class="cn vb on" data-img="' + esc(verImg(x.set, x.num)) + '" title="' + esc(x.sn) + '">' + esc(verLabel(x)) + (x.foil ? ' ✦' : '') + (x.qty > 1 ? ' ×' + x.qty : '') + '</button>').join(' ') +
+    (vs.length && unk > 0 ? ' <span class="vb">? ×' + unk + '</span>' : '') + ' <button class="vb" data-vers>' + (vs.length ? 'Éditions…' : 'Édition ?') + '</button> ';
+};
 const manaDots = ci => ci == null || ci === '?' ? '' : '<span class="dots">' + (ci ? [...ci] : ['C']).map(x => '<i class="m' + x + '"></i>').join('') + '</span>';
 const filt = { avail: 'all', colors: new Set(), rar: new Set(), foil: false };
 /* Complète couleurs et rareté des cartes ajoutées avant ces filtres, par lots de 75 sur Scryfall. */
@@ -175,10 +241,12 @@ async function backfill() {
 /* Lot en cours : cartes scannées ou collées en attente d'ajout, gardé même si l'appli se ferme. */
 let review = [];
 try { const l = JSON.parse(localStorage.getItem('mtg-lot')); if (Array.isArray(l)) review = l.filter(r => r && r.name && r.qty > 0); } catch (e) {}
+const lotKey = r => norm(r.name) + '|' + (r.set ? r.set + ':' + r.num : '');
+const verLabel = v => (v.set || '').toUpperCase() + ' ' + v.num;
 function addToLot(c, foil) {
-  const k = norm(c.name), e = review.find(r => r.ok && norm(r.name) === k);
+  const k = lotKey(c), e = review.find(r => r.ok && lotKey(r) === k);
   if (e) { e.qty++; if (foil) e.foil = (e.foil || 0) + 1; }
-  else review.unshift({ name: c.name, img: c.img || '', fr: c.fr || '', ci: c.ci, rar: c.rar, qty: 1, foil: foil ? 1 : 0, ok: true });
+  else review.unshift({ name: c.name, img: c.img || '', fr: c.fr || '', ci: c.ci, rar: c.rar, set: c.set || '', num: c.num || '', sn: c.sn || '', qty: 1, foil: foil ? 1 : 0, ok: true });
   renderReview();
   try { navigator.vibrate && navigator.vibrate(25); } catch (err) {}
 }
@@ -191,7 +259,7 @@ function renderReview() {
   $('review').hidden = !review.length;
   $('revlist').innerHTML = review.map((r, i) => '<li class="item" data-i="' + i + '">' + (r.img ? '<img class="th" loading="lazy" src="' + esc(r.img) + '" alt="">' : '<span class="th"></span>') +
     '<span class="nm">' + esc(r.name) + '</span><span class="step"><button data-d="-1" aria-label="Moins">−</button><b>' + r.qty + '</b><button data-d="1" aria-label="Plus">+</button></span>' +
-    '<span class="sub">' + (r.ok ? foilBtn({ qty: r.qty, foil: r.foil || 0 }) + ' ' : '') + (r.ok ? (r.from && norm(r.from) !== norm(r.name) ? 'depuis « ' + esc(r.from) + ' » · ' : '') + (state.cards[norm(r.name)] ? 'déjà ' + state.cards[norm(r.name)].qty + ' en collection' : 'nouvelle') : '<span class="flag">introuvable sur Scryfall, ne sera pas ajoutée</span>') + '</span></li>').join('');
+    '<span class="sub">' + (r.ok ? '<button class="vb' + (r.set ? ' on' : '') + '" data-ver title="' + esc(r.sn || 'Choisir l’édition') + '">' + (r.set ? esc(verLabel(r)) : 'Édition ?') + '</button> ' + foilBtn({ qty: r.qty, foil: r.foil || 0 }) + ' ' : '') + (r.ok ? (r.from && norm(r.from) !== norm(r.name) ? 'depuis « ' + esc(r.from) + ' » · ' : '') + (state.cards[norm(r.name)] ? 'déjà ' + state.cards[norm(r.name)].qty + ' en collection' : 'nouvelle') : '<span class="flag">introuvable sur Scryfall, ne sera pas ajoutée</span>') + '</span></li>').join('');
   const n = review.filter(r => r.ok).reduce((s, r) => s + r.qty, 0);
   $('b-add').textContent = 'Ajouter ' + plural(n, 'carte'); $('b-add').disabled = !n;
 }
@@ -293,20 +361,22 @@ async function openCam() {
     $('cam-off').hidden = true; $('band').hidden = false; $('cam-bar').hidden = false;
     const track = stream.getVideoTracks()[0], caps = track.getCapabilities ? track.getCapabilities() : {};
     $('b-torch').hidden = !caps.torch;
-    msg.textContent = 'Préparation de la lecture…'; getWorker().then(() => { if (msg.textContent.startsWith('Préparation')) msg.textContent = 'Prêt. Aligne le nom dans le cadre.'; }).catch(() => { msg.className = 'status err'; msg.textContent = 'Le module de lecture n’a pas pu se charger (connexion ?).'; });
+    msg.textContent = 'Préparation de la lecture…'; getWorker().then(() => { if (msg.textContent.startsWith('Préparation')) msg.textContent = 'Prêt. Place toute la carte dans le cadre.'; }).catch(() => { msg.className = 'status err'; msg.textContent = 'Le module de lecture n’a pas pu se charger (connexion ?).'; });
   } catch (e) { msg.className = 'status err'; msg.textContent = 'Accès à la caméra refusé. Autorise-la dans les réglages du navigateur, ou utilise « Prendre une photo ».'; }
 }
 function closeCam() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; $('video').srcObject = null; $('cam-off').hidden = false; $('band').hidden = true; $('cam-bar').hidden = true; }
-/* Découpe dans l'image vidéo la zone sous le cadre (object-fit: cover). */
-function grabBand() {
-  const v = $('video'), box = $('cam').getBoundingClientRect(), band = $('band').getBoundingClientRect();
+/* Zones de la carte (fractions du cadre) : le nom en haut, le code d'édition en bas à gauche. */
+const ZONE_NAME = [.06, .035, .74, .075], ZONE_CODE = [.03, .885, .47, .095];
+/* Découpe dans l'image vidéo une zone du cadre (la vidéo est affichée en object-fit: cover). */
+function grabZone(z, minH) {
+  const v = $('video'), box = $('cam').getBoundingClientRect(), fr = $('band').getBoundingClientRect();
   const vw = v.videoWidth, vh = v.videoHeight, sc = Math.max(box.width / vw, box.height / vh);
   const ox = (box.width - vw * sc) / 2, oy = (box.height - vh * sc) / 2;
-  const sx = (band.left - box.left - ox) / sc, sy = (band.top - box.top - oy) / sc, sw = band.width / sc, sh = band.height / sc;
-  return toCanvas(v, sx, sy, sw, sh);
+  const L = fr.left + z[0] * fr.width, T = fr.top + z[1] * fr.height;
+  return toCanvas(v, (L - box.left - ox) / sc, (T - box.top - oy) / sc, z[2] * fr.width / sc, z[3] * fr.height / sc, minH);
 }
-function toCanvas(src, sx, sy, sw, sh) {
-  const scale = Math.min(3, Math.max(1, 90 / sh)), cv = document.createElement('canvas');
+function toCanvas(src, sx, sy, sw, sh, minH) {
+  const scale = Math.min(4, Math.max(1, (minH || 90) / sh)), cv = document.createElement('canvas');
   cv.width = Math.round(sw * scale); cv.height = Math.round(sh * scale);
   const x = cv.getContext('2d', { willReadFrequently: true }); x.filter = 'grayscale(1) contrast(1.6)';
   x.drawImage(src, sx, sy, sw, sh, 0, 0, cv.width, cv.height); return cv;
@@ -316,18 +386,40 @@ function cleanOcr(t) {
   lines.sort((a, b) => b.replace(/[^A-Za-zÀ-ÿ]/g, '').length - a.replace(/[^A-Za-zÀ-ÿ]/g, '').length);
   return (lines[0] || '').replace(/^[^A-Za-zÀ-ÿ]+|[^A-Za-zÀ-ÿ]+$/g, '');
 }
-async function readCanvas(cv) {
+/* Code imprimé en bas à gauche depuis 2014 : « 0285 R » puis « DMU • EN » (ou « 123/274 R / M15 • EN »). */
+const LANG = { EN: 'en', FR: 'fr', DE: 'de', IT: 'it', ES: 'es', SP: 'es', PT: 'pt', JA: 'ja', JP: 'ja', RU: 'ru', KO: 'ko', CS: 'zhs', CT: 'zht', ZHS: 'zhs', ZHT: 'zht', PH: 'ph' };
+function parseCode(t) {
+  let s = String(t).toUpperCase().replace(/[•·*°–—]/g, ' • ').replace(/\s+/g, ' ');
+  /* confusions fréquentes de la lecture : O→0, I/L→1 dans les numéros */
+  s = s.replace(/\b[0-9OQDIL]{3,4}(?=\s?[CURMSTPB]\b|\s?\/)/g, x => x.replace(/[OQD]/g, '0').replace(/[IL]/g, '1'));
+  const m = s.match(/\b([A-Z0-9]{3,5})\s?[•\-.]?\s?(ZHS|ZHT|EN|FR|DE|IT|ES|SP|PT|JA|JP|RU|KO|CS|CT|PH)\b/);
+  const n = s.match(/\b0*(\d{1,4})\s?\/\s?\d{1,4}\b/) || s.match(/\b0*(\d{1,4})\s?[CURMLSTPB]\b/) || s.match(/\b0*(\d{1,4})\b/);
+  if (!m || !n || /^\d+$/.test(m[1])) return null;
+  return { set: m[1].toLowerCase(), num: String(+n[1]), lang: LANG[m[2]] || 'en' };
+}
+const CODE_WL = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/•*. ';
+async function readCanvas(cv, codeCv) {
   const msg = $('scanmsg'); msg.className = 'status'; msg.textContent = 'Lecture…'; $('band').classList.add('busy'); $('b-read').disabled = true;
   try {
     const w = await getWorker(); const { data } = await w.recognize(cv); const txt = cleanOcr(data.text);
-    if (!txt) { msg.textContent = 'Rien lu. Rapproche la carte et évite les reflets.'; return; }
-    msg.textContent = 'Lu : « ' + txt + ' ». Recherche sur Scryfall…';
-    const c = await resolve(txt);
+    let code = null;
+    if (codeCv) {
+      await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: CODE_WL });
+      try { code = parseCode((await w.recognize(codeCv)).data.text); } catch (e) {} finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
+    }
+    if (!txt && !code) { msg.textContent = 'Rien lu. Rapproche la carte, évite les reflets.'; return; }
+    msg.textContent = 'Recherche sur Scryfall…';
+    let c = txt ? await resolve(txt) : null, ver = null;
+    if (code) {
+      const pc = await byCode(code.set, code.num, code.lang).catch(() => null);
+      if (pc) { const p = pick(pc); if (!c || norm(p.name) === norm(c.name)) { ver = { set: p.pv.set, num: p.pv.num, sn: p.pv.sn, img: p.img }; c = { ...p, fr: (c && c.fr) || p.fr }; } }
+    }
     if (!c) { msg.className = 'status err'; msg.textContent = 'Pas de carte trouvée pour « ' + txt + ' ». Réessaie ou cherche-la à la main.'; $('m-name').value = txt; return; }
     if ($('auto-lot').checked) {
-      addToLot(c, false); msg.textContent = '✓ ' + c.name + ' ajoutée au lot. Carte suivante !';
+      addToLot(ver ? { ...c, ...ver } : c, false);
+      msg.textContent = '✓ ' + c.name + (ver ? ' (' + verLabel(ver) + ')' : ', édition à préciser dans le lot') + '. Carte suivante !';
       $('band').classList.add('ok'); setTimeout(() => $('band').classList.remove('ok'), 700);
-    } else { showFound(c, txt); msg.textContent = ''; }
+    } else { showFound(c, ver); msg.textContent = ''; }
   } catch (e) { msg.className = 'status err'; msg.textContent = navigator.onLine ? 'La lecture a échoué, réessaie.' : 'Pas de connexion : la recherche Scryfall a besoin d’internet.'; }
   finally { $('band').classList.remove('busy'); $('b-read').disabled = false; }
 }
@@ -337,12 +429,20 @@ async function readPhoto(file) {
     const bmp = await createImageBitmap(file);
     /* Sur une photo de carte entière, le nom est dans le haut : on lit la bande du haut. */
     const portrait = bmp.height > bmp.width;
-    const cv = portrait ? toCanvas(bmp, bmp.width * .05, bmp.height * .035, bmp.width * .75, bmp.height * .075) : toCanvas(bmp, 0, bmp.height * .35, bmp.width, bmp.height * .3);
-    await readCanvas(cv);
+    const Z = (z, h) => toCanvas(bmp, bmp.width * z[0], bmp.height * z[1], bmp.width * z[2], bmp.height * z[3], h);
+    if (portrait) await readCanvas(Z(ZONE_NAME, 90), Z(ZONE_CODE, 130));
+    else await readCanvas(toCanvas(bmp, 0, bmp.height * .35, bmp.width, bmp.height * .3));
   } catch (e) { msg.className = 'status err'; msg.textContent = 'Cette photo n’a pas pu être lue.'; }
 }
-function showFound(c, read) {
-  current = c; $('found').hidden = false; $('f-img').src = c.img || ''; $('f-img').hidden = !c.img; $('f-name').textContent = c.name;
+let currentVer = null;
+function renderFoundVer() {
+  const v = currentVer;
+  $('f-ver').innerHTML = v ? '<span class="vb on">' + esc(verLabel(v)) + '</span> ' + esc(v.sn) : '<span class="vb">Édition ?</span> non lue sur la carte';
+  $('f-pick').textContent = v ? 'Changer' : 'Choisir l’édition';
+  const img = (v && v.img) || (current && current.img) || ''; $('f-img').src = img; $('f-img').hidden = !img;
+}
+function showFound(c, ver) {
+  current = c; currentVer = ver || null; $('found').hidden = false; $('f-name').textContent = c.name; renderFoundVer();
   const own = state.cards[norm(c.name)];
   $('f-sub').textContent = [c.fr ? 'Version : ' + c.fr : '', own ? 'Tu en as déjà ' + own.qty : 'Pas encore dans ta collection'].filter(Boolean).join(' · ');
   $('found').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -555,10 +655,54 @@ const cloud = (() => {
     get user() { return user; }, get prof() { return prof; }, get friends() { return friends; }, get requests() { return requests; } };
 })();
 
+/* ================= éditions : fenêtre de choix ================= */
+let pickCb = null, versKey = null;
+async function openPicker(name, cb, selected) {
+  pickCb = cb; versKey = null; const d = $('picker');
+  $('pk-title').textContent = 'Édition de ' + name; $('pk-vers').hidden = true; $('pk-grid').innerHTML = ''; $('pk-msg').textContent = 'Chargement des éditions…';
+  $('pk-none').hidden = false; if (!d.open) d.showModal();
+  try {
+    const list = await prints(name); if (pickCb !== cb) return;
+    $('pk-msg').textContent = list.length ? plural(list.length, 'édition') + '. Touche celle qui correspond à ta carte.' : 'Aucune édition trouvée.';
+    $('pk-grid').innerHTML = list.map((p, i) => '<button class="pk' + (vkey(p) === selected ? ' sel' : '') + '" data-i="' + i + '">' + (p.thumb ? '<img loading="lazy" src="' + esc(p.thumb) + '" alt="">' : '<span class="noimg"></span>') +
+      '<b>' + esc(verLabel(p)) + '</b><small>' + esc(p.sn) + (p.year ? ' · ' + esc(p.year) : '') + '</small></button>').join('');
+    $('pk-grid').onclick = e => { const b = e.target.closest('.pk'); if (!b) return; const p = list[+b.dataset.i]; closePicker(); cb({ set: p.set, num: p.num, sn: p.sn, img: p.img }); };
+  } catch (e) { $('pk-msg').textContent = 'Impossible de charger les éditions (connexion ?).'; }
+}
+function closePicker() { pickCb = null; const d = $('picker'); if (d.open) d.close(); }
+/* Éditions d'une carte de la collection : répartir les exemplaires entre les éditions. */
+function openVersions(k) {
+  const c = state.cards[k]; if (!c) return; versKey = k; pickCb = null;
+  const d = $('picker'); $('pk-title').textContent = c.name; $('pk-vers').hidden = false; $('pk-grid').innerHTML = ''; $('pk-none').hidden = true;
+  $('pk-msg').textContent = ''; renderVersions(); if (!d.open) d.showModal();
+}
+function renderVersions() {
+  const c = state.cards[versKey]; if (!c) { closePicker(); return; }
+  const vs = vlist(c), unk = unknownQty(c);
+  $('pk-vlist').innerHTML = vs.map(x => '<li class="item" data-v="' + esc(x.k) + '"><img class="th" loading="lazy" src="' + esc(verImg(x.set, x.num, 'small')) + '" alt="">' +
+      '<span class="nm">' + esc(verLabel(x)) + (x.foil ? ' <span class="fo on mini">✦ ' + x.foil + '</span>' : '') + '</span><span class="step"><button data-vd="-1" aria-label="Retirer de cette édition">−</button><b>' + x.qty + '</b><button data-vd="1" aria-label="Ajouter à cette édition">+</button></span>' +
+      '<span class="sub">' + esc(x.sn) + '</span></li>').join('') +
+    '<li class="item"><span class="th"></span><span class="nm">Édition inconnue</span><span class="step"><b>' + unk + '</b></span><span class="sub">' + (unk ? 'Exemplaires dont l’édition n’est pas précisée' : 'Tous les exemplaires ont leur édition') + '</span></li>';
+  $('pk-add').textContent = unk ? '+ Préciser l’édition d’un exemplaire' : '+ Ajouter un exemplaire d’une autre édition';
+}
+$('pk-vlist').onclick = e => {
+  const b = e.target.closest('[data-vd]'); if (!b) return; const c = state.cards[versKey], vk = b.closest('.item').dataset.v; if (!c || !c.v || !c.v[vk]) return;
+  if (+b.dataset.vd < 0) { c.v[vk].qty--; if (!c.v[vk].qty) delete c.v[vk]; fixVersions(c); }
+  else { if (unknownQty(c) <= 0) c.qty++; c.v[vk].qty++; }
+  save(); renderVersions(); renderColl();
+};
+$('pk-add').onclick = () => {
+  const k = versKey, c = state.cards[k]; if (!c) return;
+  openPicker(c.name, v => { const cc = state.cards[k]; if (!cc || !v) return; const first = !vlist(cc).length; if (unknownQty(cc) <= 0) cc.qty++; addVersion(cc, v, 1, 0); if (first && v.img) cc.img = v.img; save(); renderColl(); openVersions(k); });
+};
+$('pk-none').onclick = () => { const cb = pickCb; closePicker(); if (cb) cb(null); };
+$('pk-close').onclick = closePicker;
+$('picker').addEventListener('click', e => { if (e.target === $('picker')) closePicker(); });
+
 /* ================= amis : affichage ================= */
 let viewFriend = null, fvMissingOnly = false;
 /* Nom de carte avec aperçu de l'image au survol (ou au toucher sur téléphone). */
-const imgOk = u => typeof u === 'string' && /^https:\/\/cards\.scryfall\.io\//.test(u);
+const imgOk = u => typeof u === 'string' && /^https:\/\/(cards\.scryfall\.io\/|api\.scryfall\.com\/cards\/)/.test(u);
 const cardName = (n, img) => imgOk(img) ? '<button type="button" class="cn" data-img="' + esc(img) + '">' + esc(n) + '</button>' : esc(n);
 (() => {
   let lastPtr = 0, lastType = '', shownAt = 0;
@@ -634,15 +778,18 @@ function show(v) {
 }
 document.querySelector('.tabbar').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.v); };
 $('b-cam').onclick = openCam; $('b-camoff').onclick = closeCam;
-$('b-read').onclick = () => { if (stream) readCanvas(grabBand()); };
+$('b-read').onclick = () => {
+    if (stream) readCanvas(grabZone(ZONE_NAME, 90), grabZone(ZONE_CODE, 130));
+};
 let torch = false;
 $('b-torch').onclick = async () => { try { torch = !torch; await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch }] }); } catch (e) {} };
 $('photo').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) readPhoto(f); };
 $('f-add').onclick = () => {
-  if (!current) return; addToLot(current, $('f-foil').checked); $('f-foil').checked = false; $('found').hidden = true;
-  $('scanmsg').className = 'status'; $('scanmsg').textContent = '✓ ' + current.name + ' ajoutée au lot.'; current = null;
+  if (!current) return; addToLot(currentVer ? { ...current, ...currentVer, img: currentVer.img || current.img } : current, $('f-foil').checked); $('f-foil').checked = false; $('found').hidden = true;
+  $('scanmsg').className = 'status'; $('scanmsg').textContent = '✓ ' + current.name + (currentVer ? ' (' + verLabel(currentVer) + ')' : '') + ' ajoutée au lot.'; current = null; currentVer = null;
   if (stream) $('cam').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 };
+$('f-pick').onclick = () => { if (current) openPicker(current.name, v => { currentVer = v; renderFoundVer(); }, currentVer ? vkey(currentVer) : ''); };
 $('lot-count').onclick = () => $('review').scrollIntoView({ behavior: 'smooth', block: 'start' });
 try { $('auto-lot').checked = localStorage.getItem('mtg-auto-lot') === '1'; } catch (e) {}
 $('auto-lot').onchange = () => { try { localStorage.setItem('mtg-auto-lot', $('auto-lot').checked ? '1' : '0'); } catch (e) {} };
@@ -660,17 +807,17 @@ $('m-name').oninput = () => {
 };
 $('b-find').onclick = async () => {
   const v = $('m-name').value.trim(), m = $('mmsg'); if (!v) return; m.className = 'status'; m.textContent = 'Recherche…';
-  try { const c = await resolve(v); if (c) { showFound(c, v); m.textContent = ''; $('m-name').value = ''; } else { m.className = 'status err'; m.textContent = 'Aucune carte trouvée pour « ' + v + ' ».'; } }
+  try { const c = await resolve(v); if (c) { showFound(c, null); m.textContent = ''; $('m-name').value = ''; } else { m.className = 'status err'; m.textContent = 'Aucune carte trouvée pour « ' + v + ' ».'; } }
   catch (e) { m.className = 'status err'; m.textContent = 'Recherche impossible (connexion ?).'; }
 };
 $('m-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('b-find').click(); } };
 
 $('b-mlist').onclick = async () => {
-  const l = parseList($('m-list').value), m = $('listmsg'); m.className = 'status';
+  const l = parseList($('m-list').value, true), m = $('listmsg'); m.className = 'status';
   if (!l.length) { m.textContent = 'Aucune carte reconnue dans ce texte.'; return; }
   $('b-mlist').disabled = true;
   try { const r = await resolveMany(l, (d, t) => { m.textContent = 'Recherche sur Scryfall… ' + d + ' / ' + t; });
-    for (const x of r) { const e = x.ok && review.find(y => y.ok && norm(y.name) === norm(x.name)); if (e) { e.qty += x.qty; e.foil = (e.foil || 0) + (x.foil || 0); } else review.push(x); } $('m-list').value = ''; const bad = r.filter(x => !x.ok).length;
+    for (const x of r) { const e = x.ok && review.find(y => y.ok && lotKey(y) === lotKey(x)); if (e) { e.qty += x.qty; e.foil = (e.foil || 0) + (x.foil || 0); } else review.push(x); } $('m-list').value = ''; const bad = r.filter(x => !x.ok).length;
     m.textContent = plural(r.length - bad, 'carte') + ' retrouvée' + (r.length - bad > 1 ? 's' : '') + (bad ? ', ' + bad + ' introuvable' + (bad > 1 ? 's' : '') : '') + '.';
     renderReview(); $('review').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   catch (e) { m.className = 'status err'; m.textContent = 'Recherche impossible (connexion ?).'; }
@@ -679,6 +826,10 @@ $('b-mlist').onclick = async () => {
 $('revlist').onclick = e => {
   const b = e.target.closest('button'); if (!b) return; const r = review[+b.closest('.item').dataset.i]; if (!r) return;
   if (b.dataset.fo != null) { const o = { qty: r.qty, foil: r.foil || 0 }; cycleFoil(o); r.foil = o.foil || 0; }
+  else if (b.dataset.ver != null) { openPicker(r.name, v => {
+      Object.assign(r, v ? { set: v.set, num: v.num, sn: v.sn, img: v.img || r.img } : { set: '', num: '', sn: '' });
+      const twin = review.find(y => y !== r && y.ok && lotKey(y) === lotKey(r)); if (twin) { twin.qty += r.qty; twin.foil = (twin.foil || 0) + (r.foil || 0); review.splice(review.indexOf(r), 1); }
+      renderReview(); }, r.set ? vkey(r) : ''); return; }
   else if (b.dataset.d) { r.qty += +b.dataset.d; if (r.foil > r.qty) r.foil = r.qty; if (r.qty <= 0) review.splice(review.indexOf(r), 1); }
   renderReview();
 };
@@ -703,7 +854,7 @@ $('filters').onclick = e => {
 };
 $('clist').onclick = e => {
   const b = e.target.closest('button'); if (!b) return; const k = b.closest('.item').dataset.k, c = state.cards[k]; if (!c) return;
-  if (b.dataset.fo != null) { cycleFoil(c); save(); renderColl(); } else if (b.dataset.d) setQty(k, c.qty + (+b.dataset.d));
+  if (b.dataset.fo != null) { cycleFoil(c); save(); renderColl(); } else if (b.dataset.vers != null) openVersions(k); else if (b.dataset.d) setQty(k, c.qty + (+b.dataset.d));
 };
 $('b-export').onclick = () => {
   const d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -719,7 +870,18 @@ $('restore').onchange = async e => {
     $('b-restore-ok').onclick = () => { state = { cards: pendingRestore.cards || {}, decks: pendingRestore.decks || {} }; pendingRestore = null; save(); renderColl(); m.textContent = 'Collection restaurée.'; };
   } catch (err) { m.className = 'status err'; m.textContent = 'Ce fichier n’est pas une sauvegarde de collection.'; }
 };
-$('b-copy').onclick = () => copy(Object.values(state.cards).sort((a, b) => a.name.localeCompare(b.name)).flatMap(c => [c.qty - (c.foil || 0) > 0 ? (c.qty - (c.foil || 0)) + ' ' + c.name : '', c.foil ? c.foil + ' ' + c.name + ' *F*' : ''].filter(Boolean)).join('\n'), 'bkmsg', 'Liste copiée (les foils sont marqués *F*).');
+$('b-copy').onclick = () => copy(listText(), 'bkmsg', 'Liste copiée (éditions et foils compris).');
+function listText() {
+  const out = [];
+  for (const c of Object.values(state.cards).sort((a, b) => a.name.localeCompare(b.name))) {
+    let foilLeft = c.foil || 0;
+    for (const x of vlist(c)) { const f = x.foil || 0, tag = ' (' + x.set.toUpperCase() + ') ' + x.num; foilLeft -= f;
+      if (x.qty - f > 0) out.push((x.qty - f) + ' ' + c.name + tag); if (f) out.push(f + ' ' + c.name + tag + ' *F*'); }
+    const unk = unknownQty(c), uf = Math.max(0, Math.min(unk, foilLeft));
+    if (unk - uf > 0) out.push((unk - uf) + ' ' + c.name); if (uf) out.push(uf + ' ' + c.name + ' *F*');
+  }
+  return out.join('\n');
+}
 
 $('b-cmp').onclick = () => { fcheckOpen = false; compare(); };
 $('dl').onclick = e => {
