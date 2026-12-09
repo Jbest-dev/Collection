@@ -544,21 +544,29 @@ let viewFriend = null, fvMissingOnly = false;
 const imgOk = u => typeof u === 'string' && /^https:\/\/cards\.scryfall\.io\//.test(u);
 const cardName = (n, img) => imgOk(img) ? '<button type="button" class="cn" data-img="' + esc(img) + '">' + esc(n) + '</button>' : esc(n);
 (() => {
+  let lastPtr = 0, lastType = '', shownAt = 0;
   const pv = document.createElement('img'); pv.className = 'preview'; pv.alt = ''; pv.hidden = true; document.body.appendChild(pv);
   let cur = null;
   const place = (x, y) => { const w = 244, h = 340, m = 12; let L = x + 18, T = y - h / 2;
     if (L + w > innerWidth - m) L = x - w - 18; if (L < m) L = Math.max(m, (innerWidth - w) / 2);
     T = Math.min(Math.max(m, T), innerHeight - h - m); pv.style.left = L + 'px'; pv.style.top = T + 'px'; };
-  const show = (el, x, y) => { cur = el; pv.src = el.dataset.img; pv.hidden = false; place(x, y); };
+  const show = (el, x, y) => { shownAt = Date.now(); cur = el; pv.src = el.dataset.img; pv.hidden = false; place(x, y); };
   const hide = () => { cur = null; pv.hidden = true; };
   document.addEventListener('pointerover', e => { if (e.pointerType !== 'mouse') return; const el = e.target.closest('.cn[data-img]'); if (el) show(el, e.clientX, e.clientY); });
   document.addEventListener('pointermove', e => { if (cur && e.pointerType === 'mouse') place(e.clientX, e.clientY); });
   document.addEventListener('pointerout', e => { if (e.pointerType === 'mouse' && cur && !cur.contains(e.relatedTarget)) hide(); });
-  document.addEventListener('click', e => { const el = e.target.closest('.cn[data-img]'); if (el && e.pointerType !== 'mouse') { if (cur === el) hide(); else { const r = el.getBoundingClientRect(); show(el, r.left, r.top + r.height / 2); } } else if (!el) hide(); });
-  let lastPtr = 0; document.addEventListener('pointerdown', () => { lastPtr = Date.now(); }, true);
+  /* Le type de pointeur de l'événement click n'est pas fiable sur iPhone : on retient celui du dernier appui. */
+  document.addEventListener('click', e => {
+    const el = e.target.closest('.cn[data-img]');
+    if (!el) { if (cur) hide(); return; }
+    if (lastType === 'mouse') return;
+    if (cur === el) hide(); else { const r = el.getBoundingClientRect(); show(el, r.left, r.top + r.height / 2); }
+  });
+  document.addEventListener('pointerdown', e => { lastPtr = Date.now(); lastType = e.pointerType || 'touch'; }, true);
+  document.addEventListener('touchstart', () => { lastPtr = Date.now(); lastType = 'touch'; }, { capture: true, passive: true });
   document.addEventListener('focusin', e => { const el = e.target.closest && e.target.closest('.cn[data-img]'); if (el && !cur && Date.now() - lastPtr > 600) { const r = el.getBoundingClientRect(); show(el, r.right, r.top + r.height / 2); } });
   document.addEventListener('focusout', e => { if (e.target.closest && e.target.closest('.cn[data-img]')) hide(); });
-  addEventListener('scroll', hide, { passive: true });
+  addEventListener('scroll', () => { if (cur && Date.now() - shownAt > 400) hide(); }, { passive: true });
 })();
 function friendsHave(k) { const out = []; const F = cloud.friends; for (const fid in F) { const c = F[fid].cards[k]; if (c && c.n > 0) out.push({ fid, name: F[fid].name, n: c.n }); } return out; }
 function lastCmpShown() { return !!$('dlist').value.trim(); }
