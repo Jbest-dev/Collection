@@ -95,3 +95,7 @@ code{font-size:14px;background:var(--bg);padding:1px 5px;border-radius:5px}
 span.f{display:block;font-size:14px;font-weight:600;color:var(--muted);margin:12px 0 6px}
 .code{font:700 24px/1 ui-monospace,Menlo,monospace;letter-spacing:.12em;padding:8px 12px;border:1px dashed var(--acc);border-radius:10px;color:var(--acc)}
 .sh{font-size:16px;margin:16px 0 4px}
+.fcheck{border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:12px 14px;margin-top:12px}
+.fcheck h3{margin:0;font:600 18px/1.2 Spectral,Georgia,serif}
+.fsum{margin:8px 0 4px}.fsum b{font:700 22px/1 Spectral,Georgia,serif;color:var(--acc)}
+.fgrp{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}

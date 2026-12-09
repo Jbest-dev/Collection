@@ -194,21 +194,47 @@ function compare() {
   const grp = (c, t, a, f) => a.length ? '<div class="grp ' + c + '"><h3>' + t + '</h3><ul class="lines">' + a.map(f).join('') + '</ul></div>' : '';
   box.innerHTML = '<div class="verdict"><b>' + have + ' / ' + need + '</b><span>' + (missN ? plural(missN, 'carte') + ' à trouver' : 'Tu as tout !') + (usedN ? ', ' + usedN + ' déjà dans un autre deck' : '') + '</span></div>' +
     '<div class="bar" aria-hidden="true"><i style="width:' + pct(okN) + ';background:var(--ok)"></i><i style="width:' + pct(usedN) + ';background:var(--used)"></i><i style="width:' + pct(missN) + ';background:var(--miss)"></i></div>' +
-    '<div class="row">' + (missN ? '<button class="btn" id="b-copymiss">Copier les manquantes</button>' : '') + '<button class="btn main" id="b-save">' + (curDeck ? 'Mettre à jour le deck' : 'Enregistrer ce deck') + '</button></div>' +
-    '<p class="status" id="cmpmsg" role="status"></p>' +
+    '<div class="row">' + (missN ? '<button class="btn main" id="b-friends">Chercher chez mes amis</button><button class="btn" id="b-copymiss">Copier les manquantes</button>' : '') + '<button class="btn' + (missN ? '' : ' main') + '" id="b-save">' + (curDeck ? 'Mettre à jour le deck' : 'Enregistrer ce deck') + '</button></div>' +
+    '<p class="status" id="cmpmsg" role="status"></p><div id="fcheck"></div>' +
     grp('miss', 'Manquantes', g.miss, l => { const fh = friendsHave(l.k); return li(l, [l.own ? 'tu en as ' + l.own : '', fh.length ? 'chez ' + fh.map(x => esc(x.name) + ' (' + x.n + ')').join(', ') : ''].filter(Boolean).join(' · ')); }) +
     grp('used', 'Possédées mais prises par un deck construit', g.used, l => li(l, 'dans ' + esc(l.decks.join(', ')))) +
     grp('ok', 'Possédées et libres', g.ok, l => li(l)) +
     grp('basic', 'Terrains de base (ignorés)', g.basic, l => li(l));
-  const asks = {}; for (const l of g.miss) { let left = l.m; for (const x of friendsHave(l.k)) { if (left <= 0) break; const t = Math.min(left, x.n); (asks[x.name] = asks[x.name] || []).push(t + ' ' + l.n); left -= t; } }
-  if (Object.keys(asks).length) { const bt = document.createElement('button'); bt.className = 'btn'; bt.textContent = 'Copier les demandes par ami'; $('b-save').before(bt);
-    bt.onclick = () => copy(Object.entries(asks).map(([n, ls]) => n + ' :\n' + ls.join('\n')).join('\n\n'), 'cmpmsg', 'Demandes copiées, prêtes à envoyer.'); }
+  if ($('b-friends')) { $('b-friends').onclick = () => { fcheckOpen = true; renderFriendCheck(g.miss); $('fcheck').scrollIntoView({ behavior: 'smooth', block: 'start' }); }; if (fcheckOpen) renderFriendCheck(g.miss); }
   if ($('b-copymiss')) $('b-copymiss').onclick = () => copy(g.miss.map(l => l.m + ' ' + l.n).join('\n'), 'cmpmsg', 'Liste des manquantes copiée.');
   $('b-save').onclick = () => {
     const id = curDeck || ('d' + Date.now().toString(36));
     state.decks[id] = { name: $('dname').value.trim() || 'Deck sans nom', lines: lines.map(l => ({ q: l.q, n: l.n })), built: state.decks[id] ? !!state.decks[id].built : false, updated: Date.now() };
     curDeck = id; save(); renderDecks(); $('cmpmsg').textContent = 'Deck enregistré.';
   };
+}
+/* Pour chaque carte manquante, qui peut la prêter : on sollicite d'abord l'ami qui couvre le plus de cartes. */
+let fcheckOpen = false;
+function renderFriendCheck(miss) {
+  const box = $('fcheck'); if (!box) return;
+  const F = cloud.friends, ids = Object.keys(F);
+  const head = '<div class="fcheck"><div class="row between"><h3>Chez mes amis</h3><button class="btn" id="fc-close">Masquer</button></div>';
+  const done = h => { box.innerHTML = head + h + '</div>'; $('fc-close').onclick = () => { fcheckOpen = false; box.innerHTML = ''; }; };
+  if (!cloud.user) return done('<p class="hint">Connecte-toi dans l’onglet Compte pour voir les cartes de tes amis.</p>');
+  if (!ids.length) return done('<p class="hint">Tu n’as pas encore d’amis. Ajoute-les avec leur code dans l’onglet Compte.</p>');
+  const score = {}; for (const fid of ids) score[fid] = miss.reduce((s, l) => s + Math.min(l.m, (F[fid].cards[l.k] || {}).n || 0), 0);
+  const order = ids.slice().sort((a, b) => score[b] - score[a] || F[a].name.localeCompare(F[b].name));
+  const per = {}, nowhere = []; let found = 0, total = 0;
+  for (const l of miss) {
+    let left = l.m; total += l.m;
+    for (const fid of order) { if (left <= 0) break; const n = (F[fid].cards[l.k] || {}).n || 0; if (!n) continue; const t = Math.min(left, n); (per[fid] = per[fid] || []).push({ q: t, n: l.n, has: n }); left -= t; found += t; }
+    if (left > 0) nowhere.push({ q: left, n: l.n });
+  }
+  const pending = ids.filter(fid => F[fid].err).length;
+  const groups = order.filter(fid => per[fid]).map(fid => '<div class="fgrp"><div class="row between"><b>' + esc(F[fid].name) + ' <small class="hint">' + plural(per[fid].reduce((s, x) => s + x.q, 0), 'carte') + '</small></b><button class="btn" data-copy="' + esc(fid) + '">Copier la demande</button></div>' +
+    '<ul class="lines">' + per[fid].map(x => '<li><span class="q">' + x.q + '</span> ' + esc(x.n) + (x.has > x.q ? ' <small>(en a ' + x.has + ')</small>' : '') + '</li>').join('') + '</ul></div>').join('');
+  done('<p class="fsum"><b>' + found + ' / ' + total + '</b> cartes manquantes trouvables chez ' + plural(ids.length, 'ami') + (pending ? ' <small class="hint">(' + pending + ' pas encore accessible' + (pending > 1 ? 's' : '') + ')</small>' : '') + '</p>' +
+    (groups || '<p class="hint">Aucun de tes amis n’a ces cartes de libre.</p>') +
+    (nowhere.length && found ? '<div class="fgrp"><b>Introuvables chez tes amis</b><ul class="lines">' + nowhere.map(x => '<li><span class="q">' + x.q + '</span> ' + esc(x.n) + '</li>').join('') + '</ul></div>' : '') +
+    (Object.keys(per).length > 1 ? '<div class="row" style="margin-top:10px"><button class="btn" id="fc-all">Copier toutes les demandes</button></div>' : ''));
+  const txt = fid => 'Salut ' + F[fid].name + ', tu pourrais me prêter ou m’échanger :\n' + per[fid].map(x => x.q + ' ' + x.n).join('\n');
+  box.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copy(txt(b.dataset.copy), 'cmpmsg', 'Demande pour ' + F[b.dataset.copy].name + ' copiée.'));
+  if ($('fc-all')) $('fc-all').onclick = () => copy(order.filter(fid => per[fid]).map(fid => F[fid].name + ' :\n' + per[fid].map(x => x.q + ' ' + x.n).join('\n')).join('\n\n'), 'cmpmsg', 'Toutes les demandes copiées.');
 }
 async function copy(txt, msgId, ok) {
   try { await navigator.clipboard.writeText(txt); $(msgId).textContent = ok; }
@@ -609,7 +635,7 @@ $('restore').onchange = async e => {
 };
 $('b-copy').onclick = () => copy(Object.values(state.cards).sort((a, b) => a.name.localeCompare(b.name)).map(c => c.qty + ' ' + c.name).join('\n'), 'bkmsg', 'Liste copiée.');
 
-$('b-cmp').onclick = compare;
+$('b-cmp').onclick = () => { fcheckOpen = false; compare(); };
 $('dl').onclick = e => {
   const b = e.target.closest('[data-a]'); if (!b) return; const id = b.closest('.item').dataset.id, d = state.decks[id]; if (!d) return;
   if (b.dataset.a === 'built') { d.built = b.checked; save(); }
