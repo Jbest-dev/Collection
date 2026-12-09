@@ -41,6 +41,10 @@
     <button class="btn main big shutter" id="b-read">Lire</button>
     <button class="btn" id="b-torch" hidden>Lampe</button>
   </div>
+  <div class="lotbar" id="lotbar">
+    <label class="foilchk" id="auto-row"><input type="checkbox" id="auto-lot"> Ajout direct au lot, sans confirmation</label>
+    <button class="btn" id="lot-count" hidden></button>
+  </div>
   <p class="status" id="scanmsg" role="status"></p>
 
   <div class="panel found" id="found" hidden>
@@ -49,8 +53,15 @@
       <p class="f-name" id="f-name"></p>
       <p class="hint" id="f-sub"></p>
       <label class="foilchk"><input type="checkbox" id="f-foil"> <span class="fo on mini">✦ Foil</span> c’est une version foil</label>
-      <div class="row"><button class="btn main" id="f-add">+1 à la collection</button><button class="btn" id="f-no">Ce n’est pas ça</button></div>
+      <div class="row"><button class="btn main" id="f-add">Ajouter au lot</button><button class="btn" id="f-no">Ce n’est pas ça</button></div>
     </div>
+  </div>
+
+  <div class="panel" id="review" hidden>
+    <div class="row between"><h2 id="rev-title" style="margin:0">Lot à ajouter</h2><span class="hint" id="rev-hint"></span></div>
+    <p class="hint">Scanne ou cherche d’autres cartes : elles s’ajoutent ici. Ajuste quantités et foils, puis ajoute tout d’un coup.</p>
+    <ul class="list" id="revlist"></ul>
+    <div class="row" style="margin-top:8px"><button class="btn main" id="b-add">Ajouter</button><button class="btn" id="b-cancel">Vider le lot</button></div>
   </div>
 
   <div class="panel">
@@ -72,11 +83,6 @@
     <p class="status" id="listmsg" role="status"></p>
   </div>
 
-  <div class="panel" id="review" hidden>
-    <h2>Vérifie avant d’ajouter</h2>
-    <ul class="list" id="revlist"></ul>
-    <div class="row"><button class="btn main" id="b-add">Ajouter</button><button class="btn" id="b-cancel">Annuler</button></div>
-  </div>
 </section>
 
 <!-- COLLECTION -->

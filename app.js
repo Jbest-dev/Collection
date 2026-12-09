@@ -172,8 +172,22 @@ async function backfill() {
     save(); if (!$('v-coll').hidden) renderColl();
   } catch (e) {} finally { backfilling = false; }
 }
+/* Lot en cours : cartes scannées ou collées en attente d'ajout, gardé même si l'appli se ferme. */
 let review = [];
+try { const l = JSON.parse(localStorage.getItem('mtg-lot')); if (Array.isArray(l)) review = l.filter(r => r && r.name && r.qty > 0); } catch (e) {}
+function addToLot(c, foil) {
+  const k = norm(c.name), e = review.find(r => r.ok && norm(r.name) === k);
+  if (e) { e.qty++; if (foil) e.foil = (e.foil || 0) + 1; }
+  else review.unshift({ name: c.name, img: c.img || '', fr: c.fr || '', ci: c.ci, rar: c.rar, qty: 1, foil: foil ? 1 : 0, ok: true });
+  renderReview();
+  try { navigator.vibrate && navigator.vibrate(25); } catch (err) {}
+}
 function renderReview() {
+  try { localStorage.setItem('mtg-lot', JSON.stringify(review)); } catch (e) {}
+  const tot = review.filter(r => r.ok).reduce((s, r) => s + r.qty, 0);
+  $('lot-count').hidden = !tot; $('lot-count').textContent = 'Lot : ' + plural(tot, 'carte') + ' ↓';
+  $('rev-title').textContent = 'Lot à ajouter (' + tot + ')';
+  $('b-cancel').dataset.c = ''; $('b-cancel').textContent = 'Vider le lot';
   $('review').hidden = !review.length;
   $('revlist').innerHTML = review.map((r, i) => '<li class="item" data-i="' + i + '">' + (r.img ? '<img class="th" loading="lazy" src="' + esc(r.img) + '" alt="">' : '<span class="th"></span>') +
     '<span class="nm">' + esc(r.name) + '</span><span class="step"><button data-d="-1" aria-label="Moins">−</button><b>' + r.qty + '</b><button data-d="1" aria-label="Plus">+</button></span>' +
@@ -310,7 +324,10 @@ async function readCanvas(cv) {
     msg.textContent = 'Lu : « ' + txt + ' ». Recherche sur Scryfall…';
     const c = await resolve(txt);
     if (!c) { msg.className = 'status err'; msg.textContent = 'Pas de carte trouvée pour « ' + txt + ' ». Réessaie ou cherche-la à la main.'; $('m-name').value = txt; return; }
-    showFound(c, txt); msg.textContent = '';
+    if ($('auto-lot').checked) {
+      addToLot(c, false); msg.textContent = '✓ ' + c.name + ' ajoutée au lot. Carte suivante !';
+      $('band').classList.add('ok'); setTimeout(() => $('band').classList.remove('ok'), 700);
+    } else { showFound(c, txt); msg.textContent = ''; }
   } catch (e) { msg.className = 'status err'; msg.textContent = navigator.onLine ? 'La lecture a échoué, réessaie.' : 'Pas de connexion : la recherche Scryfall a besoin d’internet.'; }
   finally { $('band').classList.remove('busy'); $('b-read').disabled = false; }
 }
@@ -621,7 +638,14 @@ $('b-read').onclick = () => { if (stream) readCanvas(grabBand()); };
 let torch = false;
 $('b-torch').onclick = async () => { try { torch = !torch; await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch }] }); } catch (e) {} };
 $('photo').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) readPhoto(f); };
-$('f-add').onclick = () => { if (!current) return; const fo = $('f-foil').checked; addCard(current, 1, fo ? 1 : 0); session.push({ ...current, foil: fo }); $('f-foil').checked = false; save(); renderSession(); $('found').hidden = true; $('scanmsg').className = 'status'; $('scanmsg').textContent = current.name + ' ajoutée.'; current = null; };
+$('f-add').onclick = () => {
+  if (!current) return; addToLot(current, $('f-foil').checked); $('f-foil').checked = false; $('found').hidden = true;
+  $('scanmsg').className = 'status'; $('scanmsg').textContent = '✓ ' + current.name + ' ajoutée au lot.'; current = null;
+  if (stream) $('cam').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+};
+$('lot-count').onclick = () => $('review').scrollIntoView({ behavior: 'smooth', block: 'start' });
+try { $('auto-lot').checked = localStorage.getItem('mtg-auto-lot') === '1'; } catch (e) {}
+$('auto-lot').onchange = () => { try { localStorage.setItem('mtg-auto-lot', $('auto-lot').checked ? '1' : '0'); } catch (e) {} };
 $('f-no').onclick = () => { $('found').hidden = true; current = null; $('m-name').focus(); };
 $('b-undo').onclick = () => { const c = session.pop(); if (!c) return; const k = norm(c.name), cur = state.cards[k]; if (cur) { if (c.foil && cur.foil) { cur.foil--; if (!cur.foil) delete cur.foil; } setQty(k, cur.qty - 1); } save(); renderSession(); };
 
@@ -646,7 +670,7 @@ $('b-mlist').onclick = async () => {
   if (!l.length) { m.textContent = 'Aucune carte reconnue dans ce texte.'; return; }
   $('b-mlist').disabled = true;
   try { const r = await resolveMany(l, (d, t) => { m.textContent = 'Recherche sur Scryfall… ' + d + ' / ' + t; });
-    review = review.concat(r); $('m-list').value = ''; const bad = r.filter(x => !x.ok).length;
+    for (const x of r) { const e = x.ok && review.find(y => y.ok && norm(y.name) === norm(x.name)); if (e) { e.qty += x.qty; e.foil = (e.foil || 0) + (x.foil || 0); } else review.push(x); } $('m-list').value = ''; const bad = r.filter(x => !x.ok).length;
     m.textContent = plural(r.length - bad, 'carte') + ' retrouvée' + (r.length - bad > 1 ? 's' : '') + (bad ? ', ' + bad + ' introuvable' + (bad > 1 ? 's' : '') : '') + '.';
     renderReview(); $('review').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   catch (e) { m.className = 'status err'; m.textContent = 'Recherche impossible (connexion ?).'; }
@@ -658,8 +682,13 @@ $('revlist').onclick = e => {
   else if (b.dataset.d) { r.qty += +b.dataset.d; if (r.foil > r.qty) r.foil = r.qty; if (r.qty <= 0) review.splice(review.indexOf(r), 1); }
   renderReview();
 };
-$('b-add').onclick = () => { let n = 0; for (const r of review) if (r.ok) { addCard(r, r.qty, r.foil || 0); n += r.qty; } review = []; save(); renderReview(); $('listmsg').textContent = plural(n, 'carte') + ' ajoutée' + (n > 1 ? 's' : '') + ' à ta collection.'; };
-$('b-cancel').onclick = () => { review = []; renderReview(); };
+$('b-add').onclick = () => {
+  let n = 0; for (const r of review) if (r.ok) { addCard(r, r.qty, r.foil || 0); n += r.qty; }
+  review = []; save(); renderReview();
+  const t = plural(n, 'carte') + ' ajoutée' + (n > 1 ? 's' : '') + ' à ta collection.'; $('listmsg').textContent = ''; $('scanmsg').className = 'status'; $('scanmsg').textContent = '✓ ' + t;
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+$('b-cancel').onclick = () => { const b = $('b-cancel'); if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = 'Confirmer : tout vider ?'; return; } review = []; renderReview(); };
 
 $('q').oninput = renderColl;
 $('filters').onclick = e => {
@@ -702,7 +731,7 @@ $('dl').onclick = e => {
 $('dlist').oninput = () => { if (!$('dname').value.trim()) curDeck = null; };
 $('dname').oninput = () => { if (curDeck && state.decks[curDeck] && $('dname').value.trim() !== state.decks[curDeck].name) curDeck = null; };
 
-renderStats(); renderSession();
+renderStats(); renderSession(); renderReview();
 $('a-send').onclick = () => cloud.sendLink();
 $('a-uselink').onclick = () => cloud.useLink();
 $('a-login').onclick = () => cloud.password('login');
