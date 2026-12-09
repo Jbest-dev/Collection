@@ -4,6 +4,7 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = n => String(n || '').split('//')[0].normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[’'`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const bucketOf = k => /[a-z]/.test(k[0]) ? k[0] : '0';   /* les cartes sont rangées en ligne par première lettre */
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const plural = (n, w) => n + ' ' + w + (n > 1 ? 's' : '');
 const BASICS = new Set(['plains', 'island', 'swamp', 'mountain', 'forest', 'wastes'].flatMap(b => [b, 'snow covered ' + b]));
@@ -11,13 +12,10 @@ const safeUrl = u => (typeof u === 'string' && u.startsWith('https://')) ? u : '
 
 /* ================= stockage ================= */
 const KEY = 'mtg-collection-v1';
-let state = { cards: {}, decks: {} };
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.cards) state = { cards: s.cards || {}, decks: s.decks || {} }; } catch (e) {}
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(state)); }
-  catch (e) { $('scanmsg').className = 'status err'; $('scanmsg').textContent = 'Stockage plein ou bloqué : exporte ta collection.'; }
-  renderStats();
-}
+let state = { cards: {}, decks: {} }, owner = null;   /* owner : uid du compte dont ces données sont la copie, null = cartes saisies sans compte */
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.cards) { state = { cards: s.cards || {}, decks: s.decks || {} }; owner = s.owner || null; } } catch (e) {}
+function storeLocal() { try { localStorage.setItem(KEY, JSON.stringify({ ...state, owner })); } catch (e) { $('scanmsg').className = 'status err'; $('scanmsg').textContent = 'Stockage plein ou bloqué : exporte ta collection.'; } }
+function save() { storeLocal(); renderStats(); cloud.push(); }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 function addCard(c, qty = 1) {
@@ -262,10 +260,138 @@ function renderSession() {
   $('sess').innerHTML = [...counts].reverse().map(([n, q]) => '<li><span class="q">' + q + '</span> ' + esc(n) + '</li>').join('');
 }
 
+/* ================= compte et synchro (Firebase) ================= */
+const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
+const cloud = (() => {
+  const cfg = window.FIREBASE_CONFIG;
+  let fa = null, ff = null, auth = null, fs = null, user = null, unsubs = [];
+  let synced = { b: {}, d: {} }, dirty = { b: new Set(), d: new Set() }, timer = null, loaded = { c: false, d: false }, guest = null, pending = false;
+  const bucketsOf = cards => { const o = {}; for (const k in cards) (o[bucketOf(k)] = o[bucketOf(k)] || {})[k] = cards[k]; return o; };
+  const J = v => JSON.stringify(v);
+  const status = t => { const s = $('a-sync'); if (s) s.textContent = t; };
+
+  async function init() {
+    if (!cfg || !cfg.apiKey) { renderAccount(); return; }
+    try {
+      [fa, , ff] = await Promise.all([import(FB + 'firebase-app.js'), Promise.resolve(), import(FB + 'firebase-firestore.js')]);
+      const A = await import(FB + 'firebase-auth.js'); cloud.A = A;
+      const app = fa.initializeApp(cfg);
+      auth = A.getAuth(app); auth.languageCode = 'fr';
+      try { fs = ff.initializeFirestore(app, { localCache: ff.persistentLocalCache({ tabManager: ff.persistentMultipleTabManager() }) }); }
+      catch (e) { fs = ff.getFirestore(app); }
+      if (A.isSignInWithEmailLink(auth, location.href)) {
+        const email = localStorage.getItem('mtg-email') || $('a-email').value;
+        if (email) { try { await A.signInWithEmailLink(auth, email, location.href); } catch (e) { msg('Ce lien a expiré ou a déjà servi. Demande-en un nouveau.', true); } }
+        else msg('Tape ton e-mail puis colle le lien reçu pour te connecter.');
+        history.replaceState(null, '', location.pathname);
+      }
+      A.onAuthStateChanged(auth, u => { user = u; u ? start(u) : stop(); renderAccount(); });
+    } catch (e) { msg('Connexion au compte impossible (réseau ?). L’appli marche quand même sur cet appareil.', true); renderAccount(); }
+  }
+  function start(u) {
+    stop(true);
+    if (owner && owner !== u.uid) { state = { cards: {}, decks: {} }; }
+    guest = (!owner && (Object.keys(state.cards).length || Object.keys(state.decks).length)) ? J(state) : null;
+    if (guest) { state = { cards: {}, decks: {} }; }
+    owner = u.uid; loaded = { c: false, d: false }; synced = { b: {}, d: {} };
+    const base = ['users', u.uid];
+    unsubs.push(ff.onSnapshot(ff.collection(fs, ...base, 'coll'), { includeMetadataChanges: true }, snap => {
+      const cards = {}; for (const b in bucketsOf(state.cards)) if (dirty.b.has(b)) Object.assign(cards, bucketsOf(state.cards)[b]);
+      snap.docs.forEach(d => { const v = d.data() || {}; synced.b[d.id] = J(v.cards || {}); if (!dirty.b.has(d.id)) Object.assign(cards, v.cards || {}); });
+      for (const b of Object.keys(synced.b)) if (!snap.docs.find(d => d.id === b)) delete synced.b[b];
+      state.cards = cards; loaded.c = true; pending = snap.metadata.hasPendingWrites; after();
+    }, err));
+    unsubs.push(ff.onSnapshot(ff.collection(fs, ...base, 'decks'), { includeMetadataChanges: true }, snap => {
+      const decks = {}; for (const id of dirty.d) if (state.decks[id]) decks[id] = state.decks[id];
+      synced.d = {}; snap.docs.forEach(d => { const v = d.data(); synced.d[d.id] = J(v); if (!dirty.d.has(d.id)) decks[d.id] = v; });
+      state.decks = decks; loaded.d = true; pending = pending || snap.metadata.hasPendingWrites; after();
+    }, err));
+  }
+  function after() {
+    if (!loaded.c || !loaded.d) return;
+    if (guest) {
+      const g = JSON.parse(guest);
+      if (!Object.keys(state.cards).length && !Object.keys(state.decks).length) { state = g; guest = null; push(true); }
+    }
+    storeLocal(); renderStats(); renderAccount();
+    if (!$('v-coll').hidden) renderColl(); if (!$('v-deck').hidden) renderDecks();
+    status(!navigator.onLine ? 'Hors ligne : les changements partiront au retour du réseau.' : pending ? 'Enregistrement…' : 'Synchronisé');
+  }
+  function err(e) { msg('La synchronisation a échoué (' + (e && e.code || 'erreur') + '). Vérifie les règles Firestore.', true); }
+  function stop(keep) { unsubs.forEach(u => u()); unsubs = []; clearTimeout(timer); dirty = { b: new Set(), d: new Set() }; if (!keep) user = null; }
+  /* Écrit dans Firestore les seaux de cartes et les decks qui ont changé. */
+  function push(now) {
+    if (!user || !fs || guest) return;
+    const bk = bucketsOf(state.cards);
+    for (const b of new Set([...Object.keys(bk), ...Object.keys(synced.b)])) if (J(bk[b] || {}) !== (synced.b[b] || '{}')) dirty.b.add(b);
+    for (const id of new Set([...Object.keys(state.decks), ...Object.keys(synced.d)])) if (J(state.decks[id] || null) !== (synced.d[id] || 'null')) dirty.d.add(id);
+    if (!dirty.b.size && !dirty.d.size) return;
+    status('Enregistrement…'); clearTimeout(timer);
+    timer = setTimeout(() => {
+      const base = ['users', user.uid], bk2 = bucketsOf(state.cards);
+      for (const b of dirty.b) { const ref = ff.doc(fs, ...base, 'coll', b); (bk2[b] ? ff.setDoc(ref, { cards: bk2[b] }) : ff.deleteDoc(ref)).catch(err); }
+      for (const id of dirty.d) { const ref = ff.doc(fs, ...base, 'decks', id); (state.decks[id] ? ff.setDoc(ref, state.decks[id]) : ff.deleteDoc(ref)).catch(err); }
+      dirty = { b: new Set(), d: new Set() };
+    }, now ? 0 : 500);
+  }
+  function mergeGuest(keep) {
+    const g = JSON.parse(guest || '{}'); guest = null;
+    if (keep) {
+      for (const k in g.cards || {}) { const c = g.cards[k], cur = state.cards[k]; state.cards[k] = { ...c, qty: (cur ? cur.qty : 0) + c.qty }; }
+      for (const id in g.decks || {}) if (!state.decks[id]) state.decks[id] = g.decks[id];
+    }
+    storeLocal(); renderStats(); renderAccount(); push(true);
+  }
+  function msg(t, bad) { const m = $('a-msg'); if (m) { m.className = 'status' + (bad ? ' err' : ''); m.textContent = t; } }
+
+  function renderAccount() {
+    const on = !!user, conf = !!(cfg && cfg.apiKey);
+    $('a-off').hidden = !conf || on || !auth; $('a-on').hidden = !on; $('a-noconf').hidden = conf;
+    $('a-tab').textContent = on ? 'Compte ✓' : 'Compte';
+    if (on) {
+      $('a-who').textContent = user.email || 'Connecté';
+      $('a-merge').hidden = !guest;
+      if (guest) { const g = JSON.parse(guest), n = Object.values(g.cards || {}).reduce((s, c) => s + c.qty, 0); $('a-merge-txt').textContent = 'Cet appareil avait ' + plural(n, 'carte') + (n > 1 ? ' saisies' : ' saisie') + ' sans compte. Les ajouter à ton compte ?'; }
+    }
+  }
+  /* Actions des boutons de l'onglet Compte */
+  const settings = () => ({ url: location.origin + location.pathname, handleCodeInApp: true });
+  async function sendLink() {
+    const email = $('a-email').value.trim(); if (!/.+@.+\..+/.test(email)) return msg('Tape une adresse e-mail valide.', true);
+    try { await cloud.A.sendSignInLinkToEmail(auth, email, settings()); localStorage.setItem('mtg-email', email); $('a-paste').hidden = false;
+      msg('Lien envoyé à ' + email + '. Ouvre-le sur cet appareil (regarde aussi les spams).'); }
+    catch (e) { msg(e.code === 'auth/quota-exceeded' ? 'Trop de liens envoyés aujourd’hui : utilise le mot de passe ci-dessous.' : 'Envoi impossible (' + e.code + ').', true); }
+  }
+  async function useLink() {
+    const email = $('a-email').value.trim() || localStorage.getItem('mtg-email'), link = $('a-link').value.trim();
+    if (!email) return msg('Tape d’abord ton e-mail.', true);
+    if (!cloud.A.isSignInWithEmailLink(auth, link)) return msg('Ce n’est pas un lien de connexion valide.', true);
+    try { await cloud.A.signInWithEmailLink(auth, email, link); $('a-link').value = ''; msg(''); } catch (e) { msg('Ce lien a expiré ou a déjà servi.', true); }
+  }
+  async function password(kind) {
+    const email = $('a-email').value.trim(), pw = $('a-pw').value, A = cloud.A;
+    if (!/.+@.+\..+/.test(email)) return msg('Tape ton e-mail au-dessus.', true);
+    try {
+      if (kind === 'reset') { await A.sendPasswordResetEmail(auth, email); return msg('E-mail de réinitialisation envoyé.'); }
+      if (pw.length < 6) return msg('Le mot de passe doit faire au moins 6 caractères.', true);
+      if (kind === 'new') await A.createUserWithEmailAndPassword(auth, email, pw); else await A.signInWithEmailAndPassword(auth, email, pw);
+      $('a-pw').value = ''; msg('');
+    } catch (e) {
+      msg({ 'auth/invalid-credential': 'E-mail ou mot de passe incorrect.', 'auth/wrong-password': 'Mot de passe incorrect.', 'auth/email-already-in-use': 'Ce compte existe déjà : connecte-toi.', 'auth/operation-not-allowed': 'La connexion par mot de passe n’est pas activée dans Firebase.' }[e.code] || 'Erreur (' + e.code + ').', true);
+    }
+  }
+  async function logout() {
+    await cloud.A.signOut(auth); stop(); owner = null; state = { cards: {}, decks: {} }; storeLocal(); renderStats(); renderColl(); renderDecks(); msg('Déconnecté. Ta collection reste dans ton compte.');
+  }
+  window.addEventListener('online', () => user && status('Synchronisé'));
+  window.addEventListener('offline', () => user && status('Hors ligne : les changements partiront au retour du réseau.'));
+  return { init, push, sendLink, useLink, password, logout, mergeGuest, get user() { return user; } };
+})();
+
 /* ================= événements ================= */
 function show(v) {
   for (const t of document.querySelectorAll('.tabbar button')) t.setAttribute('aria-selected', String(t.dataset.v === v));
-  for (const s of ['scan', 'coll', 'deck']) $('v-' + s).hidden = s !== v;
+  for (const s of ['scan', 'coll', 'deck', 'acct']) $('v-' + s).hidden = s !== v;
   if (v !== 'scan') closeCam();
   if (v === 'coll') renderColl(); if (v === 'deck') renderDecks();
   window.scrollTo({ top: 0 });
@@ -340,5 +466,15 @@ $('dlist').oninput = () => { if (!$('dname').value.trim()) curDeck = null; };
 $('dname').oninput = () => { if (curDeck && state.decks[curDeck] && $('dname').value.trim() !== state.decks[curDeck].name) curDeck = null; };
 
 renderStats(); renderSession();
+$('a-send').onclick = () => cloud.sendLink();
+$('a-uselink').onclick = () => cloud.useLink();
+$('a-login').onclick = () => cloud.password('login');
+$('a-new').onclick = () => cloud.password('new');
+$('a-reset').onclick = () => cloud.password('reset');
+$('a-out').onclick = () => cloud.logout();
+$('a-merge-yes').onclick = () => cloud.mergeGuest(true);
+$('a-merge-no').onclick = () => cloud.mergeGuest(false);
+$('a-email').value = localStorage.getItem('mtg-email') || '';
+cloud.init();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

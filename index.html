@@ -109,13 +109,46 @@
     <ul class="list" id="dl"></ul>
   </div>
 </section>
+<!-- COMPTE -->
+<section id="v-acct" class="view" hidden>
+  <div class="panel">
+    <h2>Mon compte</h2>
+    <p class="hint">Connecte-toi pour retrouver ta collection et tes decks sur tous tes appareils. Chaque compte a sa propre collection.</p>
+    <div id="a-noconf"><p>La synchronisation n’est pas encore configurée : renseigne <code>firebase-config.js</code> (voir le README). En attendant, ta collection reste sur cet appareil.</p></div>
+    <div id="a-off" hidden>
+      <label class="f" for="a-email">E-mail</label>
+      <input type="text" id="a-email" inputmode="email" autocomplete="email" placeholder="toi@exemple.fr">
+      <div class="row" style="margin-top:10px"><button class="btn main" id="a-send">Recevoir un lien de connexion</button></div>
+      <div id="a-paste" hidden>
+        <p class="hint">Si le lien s’ouvre dans le navigateur plutôt que dans l’appli, copie-le depuis l’e-mail (appui long) et colle-le ici.</p>
+        <div class="row"><input type="text" id="a-link" placeholder="Colle le lien reçu" style="flex:1 1 220px"><button class="btn" id="a-uselink">Se connecter</button></div>
+      </div>
+      <details style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Avec un mot de passe</summary>
+        <label class="f" for="a-pw">Mot de passe</label><input type="password" id="a-pw" autocomplete="current-password" style="width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:16px">
+        <div class="row" style="margin-top:10px"><button class="btn main" id="a-login">Se connecter</button><button class="btn" id="a-new">Créer un compte</button><button class="btn" id="a-reset">Mot de passe oublié</button></div>
+      </details>
+    </div>
+    <div id="a-on" hidden>
+      <p>Connecté : <b id="a-who"></b></p>
+      <p class="hint" id="a-sync">Synchronisé</p>
+      <div id="a-merge" class="panel" hidden style="margin:12px 0">
+        <p id="a-merge-txt" style="margin-top:0"></p>
+        <div class="row"><button class="btn main" id="a-merge-yes">Les ajouter</button><button class="btn" id="a-merge-no">Non, garder seulement mon compte</button></div>
+      </div>
+      <button class="btn" id="a-out">Se déconnecter</button>
+    </div>
+    <p class="status" id="a-msg" role="status"></p>
+  </div>
+</section>
 </main>
 
 <nav class="tabbar" role="tablist">
   <button role="tab" data-v="scan" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>Scanner</button>
   <button role="tab" data-v="coll" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="16" rx="2"/><path d="M4 7v12a2 2 0 0 0 2 2h10"/></svg>Collection</button>
   <button role="tab" data-v="deck" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"/></svg>Decks</button>
+  <button role="tab" data-v="acct" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg><span id="a-tab">Compte</span></button>
 </nav>
+<script src="firebase-config.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 // Garde l'appli disponible hors connexion. Change VERSION à chaque mise à jour des fichiers.
-const VERSION = 'v1';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+const VERSION = 'v2';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'firebase-config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open('shell-' + VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -17,7 +17,7 @@ self.addEventListener('fetch', e => {
     return;
   }
   // Polices, module de lecture et images de cartes : cache d'abord.
-  if (/fonts\.(googleapis|gstatic)\.com|cdn\.jsdelivr\.net|cards\.scryfall\.io/.test(url.host)) {
+  if (/fonts\.(googleapis|gstatic)\.com|cdn\.jsdelivr\.net|cards\.scryfall\.io|www\.gstatic\.com/.test(url.host)) {
     e.respondWith(caches.open('assets').then(c => c.match(req).then(hit => hit || fetch(req).then(res => { if (res.ok || res.type === 'opaque') c.put(req, res.clone()); return res; }))));
   }
   // L'API Scryfall passe toujours par le réseau.

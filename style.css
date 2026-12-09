@@ -72,8 +72,9 @@ label.f{display:block;font-size:14px;font-weight:600;color:var(--muted);margin:1
 .check{display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer}
 .check input{width:20px;height:20px;accent-color:var(--acc)}
 
-.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:10;display:grid;grid-template-columns:repeat(3,1fr);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:10;display:grid;grid-template-columns:repeat(4,1fr);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
 .tabbar button{border:0;background:none;height:var(--tab);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12px;font-weight:600;color:var(--muted);cursor:pointer}
 .tabbar svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .tabbar [aria-selected=true]{color:var(--acc)}
 @media(max-width:480px){.stats{gap:12px}.stats b{font-size:20px}.found{grid-template-columns:88px minmax(0,1fr)}.found img{width:88px}}
+code{font-size:14px;background:var(--bg);padding:1px 5px;border-radius:5px}

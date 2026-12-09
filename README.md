@@ -7,7 +7,19 @@ Appli web installable pour suivre sa collection de cartes Magic: The Gathering.
 - **Collection** : recherche, quantités, sauvegarde et restauration en fichier JSON.
 - **Decks** : colle une decklist pour voir ce que tu as, ce qui manque et ce qui est déjà pris par un deck construit.
 
-Les données restent dans le navigateur de l’appareil (localStorage). Pense à exporter une sauvegarde de temps en temps.
+- **Compte** : connexion par lien e-mail ou mot de passe (Firebase). La collection et les decks se synchronisent sur tous les appareils, et l’appli reste utilisable hors connexion.
+
+Sans compte, les données restent dans le navigateur de l’appareil (localStorage).
+
+## Configurer Firebase (une fois)
+
+1. Console Firebase → ton projet → **Ajouter une application** → Web. Copie l’objet `firebaseConfig` dans `firebase-config.js`.
+2. **Authentication** → Commencer → Méthode de connexion → **Adresse e-mail/Mot de passe** : active les deux interrupteurs (mot de passe et « Lien envoyé par e-mail »).
+3. **Authentication** → Paramètres → **Domaines autorisés** → ajoute ton domaine Vercel (ex. `mtg-collection.vercel.app`).
+4. **Firestore Database** → Créer une base de données → mode production → emplacement en Europe.
+5. **Firestore** → onglet **Règles** → colle le contenu de `firestore.rules` → Publier.
+
+Offre gratuite : 5 e-mails de lien de connexion par jour pour tout le projet. Une fois connecté on le reste ; sinon, utilise le mot de passe.
 
 ## Mise en ligne
 
