@@ -145,6 +145,34 @@
     </div>
     <p class="status" id="a-msg" role="status"></p>
   </div>
+  <div id="a-friends" hidden>
+    <div class="panel">
+      <h2>Mes amis</h2>
+      <p class="hint">Tes amis voient tes cartes libres (pas celles prises par tes decks construits) et tes decks. Tu vois les leurs.</p>
+      <div class="two">
+        <div><label class="f" for="fr-name">Mon pseudo</label><div class="row"><input type="text" id="fr-name" maxlength="24" style="flex:1 1 140px"><button class="btn" id="fr-name-save">OK</button></div></div>
+        <div><span class="f">Mon code ami</span><div class="row"><b class="code" id="fr-code-me">…</b><button class="btn" id="fr-copy">Copier</button></div></div>
+      </div>
+      <label class="f" for="fr-code">Ajouter un ami avec son code</label>
+      <div class="row"><input type="text" id="fr-code" maxlength="8" autocapitalize="characters" placeholder="Ex. K7Q2MX" style="flex:1 1 140px;text-transform:uppercase"><button class="btn main" id="fr-add">Envoyer la demande</button></div>
+      <p class="status" id="fr-msg" role="status"></p>
+      <div id="fr-req" hidden><h3 class="sh">Demandes reçues</h3><ul class="list" id="fr-reqlist"></ul></div>
+      <ul class="list" id="fr-list" style="margin-top:8px"></ul>
+    </div>
+    <div class="panel" id="fr-search-box" hidden>
+      <h2>Qui a cette carte ?</h2>
+      <input type="search" id="fr-q" placeholder="Nom d’une carte (en anglais)">
+      <ul class="lines" id="fr-who" style="margin-top:10px"></ul>
+    </div>
+    <div class="panel" id="fr-view" hidden>
+      <div class="row between"><h2 id="fv-name" style="margin:0"></h2><button class="btn" id="fv-close">Fermer</button></div>
+      <h3 class="sh">Ses decks</h3><ul class="list" id="fv-decks"></ul>
+      <h3 class="sh">Ses cartes libres</h3>
+      <input type="search" id="fv-q" placeholder="Chercher dans ses cartes…">
+      <ul class="lines" id="fv-cards" style="margin-top:10px"></ul>
+      <div class="row" style="margin-top:14px"><button class="btn danger" id="fv-remove">Retirer cet ami</button></div>
+    </div>
+  </div>
 </section>
 </main>
 

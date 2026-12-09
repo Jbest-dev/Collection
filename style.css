@@ -90,3 +90,8 @@ code{font-size:14px;background:var(--bg);padding:1px 5px;border-radius:5px}
 .rar{font-weight:600;margin-right:4px}
 .r-uncommon{color:light-dark(#5E6B78,#A9B6C2)}.r-rare{color:light-dark(#9A7A12,#E0C060)}.r-mythic{color:light-dark(#C2410C,#F28C4A)}
 @media(max-width:480px){.fl{width:100%}}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 14px}
+@media(max-width:560px){.two{grid-template-columns:minmax(0,1fr)}}
+span.f{display:block;font-size:14px;font-weight:600;color:var(--muted);margin:12px 0 6px}
+.code{font:700 24px/1 ui-monospace,Menlo,monospace;letter-spacing:.12em;padding:8px 12px;border:1px dashed var(--acc);border-radius:10px;color:var(--acc)}
+.sh{font-size:16px;margin:16px 0 4px}

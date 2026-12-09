@@ -1,9 +1,41 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Chaque compte ne lit et n'écrit que ses propres données : users/<son uid>/...
-    match /users/{uid}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+    function signedIn() { return request.auth != null; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    // uid a accepté le lecteur comme ami
+    function isFriendOf(uid) { return signedIn() && exists(/databases/$(database)/documents/users/$(uid)/friends/$(request.auth.uid)); }
+
+    // Pseudo et code ami : lisibles par tout joueur connecté, modifiables par leur propriétaire.
+    match /profiles/{uid} {
+      allow read: if signedIn();
+      allow write: if isMe(uid);
+    }
+    match /codes/{code} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    match /users/{uid} {
+      // Collection complète : privée.
+      match /coll/{doc} { allow read, write: if isMe(uid); }
+      // Cartes libres et decks : visibles par les amis.
+      match /shared/{doc} { allow read: if isMe(uid) || isFriendOf(uid); allow write: if isMe(uid); }
+      match /decks/{doc}  { allow read: if isMe(uid) || isFriendOf(uid); allow write: if isMe(uid); }
+      // Demandes d'ami : déposées par l'expéditeur, gérées par le destinataire.
+      match /requests/{from} {
+        allow read, delete: if isMe(uid) || isMe(from);
+        allow create: if isMe(from) && from != uid;
+      }
+      // Amitié : créée des deux côtés par celui qui accepte une demande reçue.
+      match /friends/{fid} {
+        allow read: if isMe(uid);
+        allow create: if (isMe(uid) && exists(/databases/$(database)/documents/users/$(uid)/requests/$(fid)))
+                      || (isMe(fid) && exists(/databases/$(database)/documents/users/$(fid)/requests/$(uid)));
+        allow update: if isMe(uid);
+        allow delete: if isMe(uid) || isMe(fid);
+      }
     }
   }
 }

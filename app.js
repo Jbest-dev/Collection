@@ -196,10 +196,13 @@ function compare() {
     '<div class="bar" aria-hidden="true"><i style="width:' + pct(okN) + ';background:var(--ok)"></i><i style="width:' + pct(usedN) + ';background:var(--used)"></i><i style="width:' + pct(missN) + ';background:var(--miss)"></i></div>' +
     '<div class="row">' + (missN ? '<button class="btn" id="b-copymiss">Copier les manquantes</button>' : '') + '<button class="btn main" id="b-save">' + (curDeck ? 'Mettre à jour le deck' : 'Enregistrer ce deck') + '</button></div>' +
     '<p class="status" id="cmpmsg" role="status"></p>' +
-    grp('miss', 'Manquantes', g.miss, l => li(l, l.own ? '(tu en as ' + l.own + ')' : '')) +
+    grp('miss', 'Manquantes', g.miss, l => { const fh = friendsHave(l.k); return li(l, [l.own ? 'tu en as ' + l.own : '', fh.length ? 'chez ' + fh.map(x => esc(x.name) + ' (' + x.n + ')').join(', ') : ''].filter(Boolean).join(' · ')); }) +
     grp('used', 'Possédées mais prises par un deck construit', g.used, l => li(l, 'dans ' + esc(l.decks.join(', ')))) +
     grp('ok', 'Possédées et libres', g.ok, l => li(l)) +
     grp('basic', 'Terrains de base (ignorés)', g.basic, l => li(l));
+  const asks = {}; for (const l of g.miss) { let left = l.m; for (const x of friendsHave(l.k)) { if (left <= 0) break; const t = Math.min(left, x.n); (asks[x.name] = asks[x.name] || []).push(t + ' ' + l.n); left -= t; } }
+  if (Object.keys(asks).length) { const bt = document.createElement('button'); bt.className = 'btn'; bt.textContent = 'Copier les demandes par ami'; $('b-save').before(bt);
+    bt.onclick = () => copy(Object.entries(asks).map(([n, ls]) => n + ' :\n' + ls.join('\n')).join('\n\n'), 'cmpmsg', 'Demandes copiées, prêtes à envoyer.'); }
   if ($('b-copymiss')) $('b-copymiss').onclick = () => copy(g.miss.map(l => l.m + ' ' + l.n).join('\n'), 'cmpmsg', 'Liste des manquantes copiée.');
   $('b-save').onclick = () => {
     const id = curDeck || ('d' + Date.now().toString(36));
@@ -295,7 +298,8 @@ const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const cloud = (() => {
   const cfg = window.FIREBASE_CONFIG;
   let fa = null, ff = null, auth = null, fs = null, user = null, unsubs = [];
-  let synced = { b: {}, d: {} }, dirty = { b: new Set(), d: new Set() }, timer = null, loaded = { c: false, d: false }, guest = null, pending = false;
+  let synced = { b: {}, d: {}, s: null }, dirty = { b: new Set(), d: new Set() }, timer = null, loaded = { c: false, d: false }, guest = null, pending = false;
+  let prof = null, requests = {}, friends = {}, fUnsubs = {};   /* amis : fid -> { name, cards, decks, err } */
   const bucketsOf = cards => { const o = {}; for (const k in cards) (o[bucketOf(k)] = o[bucketOf(k)] || {})[k] = cards[k]; return o; };
   const J = v => JSON.stringify(v);
   const status = t => { const s = $('a-sync'); if (s) s.textContent = t; };
@@ -336,7 +340,36 @@ const cloud = (() => {
       synced.d = {}; snap.docs.forEach(d => { const v = d.data(); synced.d[d.id] = J(v); if (!dirty.d.has(d.id)) decks[d.id] = v; });
       state.decks = decks; loaded.d = true; pending = pending || snap.metadata.hasPendingWrites; after();
     }, err));
+    unsubs.push(ff.onSnapshot(ff.collection(fs, ...base, 'shared'), snap => { synced.s = {}; snap.docs.forEach(d => { synced.s[d.id] = J((d.data() || {}).cards || {}); }); push(); }, () => {}));
+    unsubs.push(ff.onSnapshot(ff.collection(fs, ...base, 'requests'), snap => { requests = {}; snap.docs.forEach(d => { requests[d.id] = d.data() || {}; }); renderFriends(); }, () => {}));
+    unsubs.push(ff.onSnapshot(ff.collection(fs, ...base, 'friends'), snap => {
+      const ids = new Set(snap.docs.map(d => d.id));
+      for (const fid of Object.keys(friends)) if (!ids.has(fid)) { (fUnsubs[fid] || []).forEach(x => x()); delete fUnsubs[fid]; delete friends[fid]; }
+      snap.docs.forEach(d => { if (!friends[d.id]) watchFriend(d.id, (d.data() || {}).name || 'Ami'); });
+      renderFriends();
+    }, () => {}));
+    ensureProfile(u).catch(() => {});
   }
+  /* Profil public : pseudo + code ami unique. */
+  async function ensureProfile(u) {
+    const ref = ff.doc(fs, 'profiles', u.uid), snap = await ff.getDoc(ref);
+    if (snap.exists() && snap.data().code) { prof = snap.data(); renderFriends(); return; }
+    const name = (u.email || 'joueur').split('@')[0].slice(0, 24), A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    for (let i = 0; i < 6; i++) {
+      const code = Array.from(crypto.getRandomValues(new Uint8Array(6)), x => A[x % A.length]).join('');
+      try { await ff.setDoc(ff.doc(fs, 'codes', code), { uid: u.uid }); prof = { name, code }; await ff.setDoc(ref, prof); renderFriends(); return; } catch (e) {}
+    }
+  }
+  function watchFriend(fid, name) {
+    const f = friends[fid] = { name, cards: {}, decks: {}, err: false };
+    fUnsubs[fid] = [
+      ff.onSnapshot(ff.collection(fs, 'users', fid, 'shared'), snap => { const c = {}; snap.docs.forEach(d => Object.assign(c, (d.data() || {}).cards || {})); f.cards = c; f.err = false; friendsChanged(); }, () => { f.err = true; friendsChanged(); }),
+      ff.onSnapshot(ff.collection(fs, 'users', fid, 'decks'), snap => { const dk = {}; snap.docs.forEach(d => { dk[d.id] = d.data(); }); f.decks = dk; friendsChanged(); }, () => {}),
+    ];
+    ff.getDoc(ff.doc(fs, 'profiles', fid)).then(p => { if (p.exists() && p.data().name) { f.name = p.data().name; friendsChanged(); } }).catch(() => {});
+  }
+  let fcTimer = null;
+  function friendsChanged() { clearTimeout(fcTimer); fcTimer = setTimeout(() => { renderFriends(); if (!$('v-deck').hidden && !$('result').hidden && lastCmpShown()) compare(); }, 150); }
   function after() {
     if (!loaded.c || !loaded.d) return;
     if (guest) {
@@ -348,13 +381,20 @@ const cloud = (() => {
     status(!navigator.onLine ? 'Hors ligne : les changements partiront au retour du réseau.' : pending ? 'Enregistrement…' : 'Synchronisé');
   }
   function err(e) { msg('La synchronisation a échoué (' + (e && e.code || 'erreur') + '). Vérifie les règles Firestore.', true); }
-  function stop(keep) { unsubs.forEach(u => u()); unsubs = []; clearTimeout(timer); dirty = { b: new Set(), d: new Set() }; if (!keep) user = null; }
+  function stop(keep) {
+    unsubs.forEach(u => u()); unsubs = []; clearTimeout(timer); dirty = { b: new Set(), d: new Set() };
+    for (const fid in fUnsubs) fUnsubs[fid].forEach(x => x()); fUnsubs = {}; friends = {}; requests = {}; prof = null; synced.s = null;
+    if (!keep) user = null; renderFriends();
+  }
   /* Écrit dans Firestore les seaux de cartes et les decks qui ont changé. */
   function push(now) {
-    if (!user || !fs || guest) return;
+    if (!user || !fs || guest || !loaded.c || !loaded.d) return;
     const bk = bucketsOf(state.cards);
     for (const b of new Set([...Object.keys(bk), ...Object.keys(synced.b)])) if (J(bk[b] || {}) !== (synced.b[b] || '{}')) dirty.b.add(b);
     for (const id of new Set([...Object.keys(state.decks), ...Object.keys(synced.d)])) if (J(state.decks[id] || null) !== (synced.d[id] || 'null')) dirty.d.add(id);
+    const sh = sharedBuckets(), dirtyS = [];
+    if (synced.s) for (const b of new Set([...Object.keys(sh), ...Object.keys(synced.s)])) if (J(sh[b] || {}) !== (synced.s[b] || '{}')) dirtyS.push(b);
+    if (dirtyS.length) { const base = ['users', user.uid]; for (const b of dirtyS) { const ref = ff.doc(fs, ...base, 'shared', b); synced.s[b] = J(sh[b] || {}); (sh[b] ? ff.setDoc(ref, { cards: sh[b] }) : ff.deleteDoc(ref)).catch(() => {}); if (!sh[b]) delete synced.s[b]; } }
     if (!dirty.b.size && !dirty.d.size) return;
     status('Enregistrement…'); clearTimeout(timer);
     timer = setTimeout(() => {
@@ -364,6 +404,42 @@ const cloud = (() => {
       dirty = { b: new Set(), d: new Set() };
     }, now ? 0 : 500);
   }
+  /* Ce que voient les amis : seulement les exemplaires libres (non pris par un deck construit). */
+  function sharedBuckets() {
+    const res = reserved(null), out = {};
+    for (const k in state.cards) { const c = state.cards[k], n = c.qty - (res[k] ? res[k].n : 0); if (n > 0) (out[bucketOf(k)] = out[bucketOf(k)] || {})[k] = { name: c.name, n, img: c.img || '', ci: c.ci == null ? '?' : c.ci, rar: c.rar || '' }; }
+    return out;
+  }
+  /* ---- amis : actions ---- */
+  async function addFriend(raw) {
+    const code = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), m = t => fmsg(t);
+    if (!user) return; if (code.length !== 6) return m('Un code ami fait 6 caractères.');
+    if (prof && code === prof.code) return m('C’est ton propre code !');
+    try {
+      const c = await ff.getDoc(ff.doc(fs, 'codes', code)); if (!c.exists()) return m('Aucun joueur avec ce code.');
+      const fid = c.data().uid; if (friends[fid]) return m('Vous êtes déjà amis.');
+      if (requests[fid]) return accept(fid);
+      await ff.setDoc(ff.doc(fs, 'users', fid, 'requests', user.uid), { name: prof ? prof.name : (user.email || '').split('@')[0], at: Date.now() });
+      $('fr-code').value = ''; m('Demande envoyée. Ton ami doit l’accepter dans son onglet Compte.');
+    } catch (e) { m('Impossible d’envoyer la demande (' + (e.code || 'erreur') + '). As-tu publié les nouvelles règles Firestore ?'); }
+  }
+  async function accept(fid) {
+    const r = requests[fid] || {}, b = ff.writeBatch(fs);
+    b.set(ff.doc(fs, 'users', user.uid, 'friends', fid), { name: r.name || 'Ami', at: Date.now() });
+    b.set(ff.doc(fs, 'users', fid, 'friends', user.uid), { name: prof ? prof.name : 'Ami', at: Date.now() });
+    b.delete(ff.doc(fs, 'users', user.uid, 'requests', fid));
+    try { await b.commit(); fmsg('Vous êtes maintenant amis.'); } catch (e) { fmsg('L’acceptation a échoué (' + (e.code || 'erreur') + ').'); }
+  }
+  async function decline(fid) { try { await ff.deleteDoc(ff.doc(fs, 'users', user.uid, 'requests', fid)); } catch (e) {} }
+  async function removeFriend(fid) {
+    const b = ff.writeBatch(fs); b.delete(ff.doc(fs, 'users', user.uid, 'friends', fid)); b.delete(ff.doc(fs, 'users', fid, 'friends', user.uid));
+    try { await b.commit(); } catch (e) { fmsg('La suppression a échoué.'); }
+  }
+  async function setName(n) {
+    n = String(n || '').trim().slice(0, 24); if (!n || !prof || !user) return;
+    prof = { ...prof, name: n }; try { await ff.setDoc(ff.doc(fs, 'profiles', user.uid), prof); fmsg('Pseudo enregistré.'); } catch (e) { fmsg('Enregistrement du pseudo impossible.'); }
+  }
+  function fmsg(t) { const m = $('fr-msg'); if (m) m.textContent = t; }
   function mergeGuest(keep) {
     const g = JSON.parse(guest || '{}'); guest = null;
     if (keep) {
@@ -415,8 +491,47 @@ const cloud = (() => {
   }
   window.addEventListener('online', () => user && status('Synchronisé'));
   window.addEventListener('offline', () => user && status('Hors ligne : les changements partiront au retour du réseau.'));
-  return { init, push, sendLink, useLink, password, logout, mergeGuest, get user() { return user; } };
+  return { init, push, sendLink, useLink, password, logout, mergeGuest, addFriend, accept, decline, removeFriend, setName,
+    get user() { return user; }, get prof() { return prof; }, get friends() { return friends; }, get requests() { return requests; } };
 })();
+
+/* ================= amis : affichage ================= */
+let viewFriend = null;
+function friendsHave(k) { const out = []; const F = cloud.friends; for (const fid in F) { const c = F[fid].cards[k]; if (c && c.n > 0) out.push({ fid, name: F[fid].name, n: c.n }); } return out; }
+function lastCmpShown() { return !!$('dlist').value.trim(); }
+function renderFriends() {
+  const box = $('a-friends'); if (!box) return;
+  const on = !!cloud.user; box.hidden = !on; if (!on) return;
+  const p = cloud.prof, F = cloud.friends, Rq = cloud.requests;
+  $('fr-code-me').textContent = p ? p.code : '…';
+  if (p && document.activeElement !== $('fr-name')) $('fr-name').value = p.name;
+  const rq = Object.keys(Rq);
+  $('fr-req').hidden = !rq.length;
+  $('fr-reqlist').innerHTML = rq.map(fid => '<li class="item" data-f="' + esc(fid) + '"><span></span><span class="nm">' + esc(Rq[fid].name || 'Quelqu’un') + ' veut t’ajouter</span><span class="sub row"><button class="btn main" data-a="acc">Accepter</button><button class="btn" data-a="dec">Refuser</button></span></li>').join('');
+  const ids = Object.keys(F).sort((a, b) => F[a].name.localeCompare(F[b].name));
+  $('fr-list').innerHTML = ids.map(fid => { const f = F[fid], n = Object.values(f.cards).reduce((s, c) => s + c.n, 0), d = Object.keys(f.decks).length;
+    return '<li class="item" data-f="' + esc(fid) + '"><span></span><span class="nm">' + esc(f.name) + '</span><span class="sub">' + (f.err ? 'Pas encore accessible' : n + ' carte' + (n > 1 ? 's libres' : ' libre') + ' · ' + d + ' deck' + (d > 1 ? 's' : '')) + '</span>' +
+      '<span class="step" style="grid-row:1 / span 2"><button class="btn" data-a="see" style="width:auto;height:auto">Voir</button></span></li>'; }).join('') || '<li class="empty">Pas encore d’amis. Partage ton code !</li>';
+  $('fr-search-box').hidden = !ids.length;
+  renderWho(); renderFriendView();
+}
+function renderWho() {
+  const q = norm($('fr-q').value), out = $('fr-who'); if (!q) { out.innerHTML = ''; return; }
+  const F = cloud.friends, hits = [];
+  for (const fid in F) for (const k in F[fid].cards) if (k.includes(q)) hits.push({ k, name: F[fid].cards[k].name, who: F[fid].name, n: F[fid].cards[k].n });
+  hits.sort((a, b) => a.name.localeCompare(b.name) || a.who.localeCompare(b.who));
+  out.innerHTML = hits.slice(0, 60).map(h => '<li><span class="q">' + h.n + '</span> ' + esc(h.name) + ' <small>chez ' + esc(h.who) + (state.cards[h.k] ? ' · tu en as ' + state.cards[h.k].qty : '') + '</small></li>').join('') || '<li class="hint">Aucun ami n’a cette carte de libre.</li>';
+}
+function renderFriendView() {
+  const box = $('fr-view'), f = viewFriend && cloud.friends[viewFriend];
+  box.hidden = !f; if (!f) return;
+  $('fv-name').textContent = f.name;
+  const q = norm($('fv-q').value), keys = Object.keys(f.cards).filter(k => !q || k.includes(q)).sort((a, b) => f.cards[a].name.localeCompare(f.cards[b].name));
+  $('fv-cards').innerHTML = keys.slice(0, 200).map(k => { const c = f.cards[k]; return '<li><span class="q">' + c.n + '</span> ' + esc(c.name) + (state.cards[k] ? '' : ' <small>tu ne l’as pas</small>') + '</li>'; }).join('') || '<li class="hint">Aucune carte.</li>';
+  const dk = Object.keys(f.decks).sort((a, b) => String(f.decks[a].name).localeCompare(String(f.decks[b].name)));
+  $('fv-decks').innerHTML = dk.map(id => { const d = f.decks[id], n = (d.lines || []).reduce((s, l) => s + (Number(l.q) || 1), 0);
+    return '<li class="item" data-d="' + esc(id) + '"><span></span><span class="nm">' + esc(d.name) + ' <small class="hint">' + n + ' cartes' + (d.built ? ' · construit' : '') + '</small></span><span class="step" style="grid-row:1 / span 2"><button class="btn" data-a="cmp" style="width:auto;height:auto">Comparer</button></span></li>'; }).join('') || '<li class="hint">Aucun deck.</li>';
+}
 
 /* ================= événements ================= */
 function show(v) {
@@ -514,6 +629,17 @@ $('a-out').onclick = () => cloud.logout();
 $('a-merge-yes').onclick = () => cloud.mergeGuest(true);
 $('a-merge-no').onclick = () => cloud.mergeGuest(false);
 $('a-email').value = localStorage.getItem('mtg-email') || '';
+$('fr-add').onclick = () => cloud.addFriend($('fr-code').value);
+$('fr-code').onkeydown = e => { if (e.key === 'Enter') $('fr-add').click(); };
+$('fr-name-save').onclick = () => cloud.setName($('fr-name').value);
+$('fr-copy').onclick = () => cloud.prof && copy(cloud.prof.code, 'fr-msg', 'Code copié : envoie-le à tes amis.');
+$('fr-reqlist').onclick = e => { const b = e.target.closest('[data-a]'); if (!b) return; const fid = b.closest('.item').dataset.f; b.dataset.a === 'acc' ? cloud.accept(fid) : cloud.decline(fid); };
+$('fr-list').onclick = e => { const b = e.target.closest('[data-a=see]'); if (!b) return; viewFriend = b.closest('.item').dataset.f; $('fv-q').value = ''; renderFriendView(); $('fr-view').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+$('fr-q').oninput = renderWho; $('fv-q').oninput = renderFriendView;
+$('fv-close').onclick = () => { viewFriend = null; renderFriendView(); };
+$('fv-remove').onclick = e => { const b = e.currentTarget; if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = 'Confirmer ?'; return; } b.dataset.c = ''; b.textContent = 'Retirer cet ami'; cloud.removeFriend(viewFriend); viewFriend = null; };
+$('fv-decks').onclick = e => { const b = e.target.closest('[data-a=cmp]'); if (!b) return; const f = cloud.friends[viewFriend], d = f && f.decks[b.closest('.item').dataset.d]; if (!d) return;
+  curDeck = null; $('dname').value = d.name + ' (de ' + f.name + ')'; $('dlist').value = (d.lines || []).map(l => l.q + ' ' + l.n).join('\n'); show('deck'); compare(); };
 cloud.init();
 if (!(window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey)) backfill();
 window.addEventListener('online', backfill);
