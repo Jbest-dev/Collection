@@ -8,6 +8,7 @@ const bucketOf = k => /[a-z]/.test(k[0]) ? k[0] : '0';   /* les cartes sont rang
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const plural = (n, w) => n + ' ' + w + (n > 1 ? 's' : '');
 const BASICS = new Set(['plains', 'island', 'swamp', 'mountain', 'forest', 'wastes'].flatMap(b => [b, 'snow covered ' + b]));
+const RAR = { common: 'Commune', uncommon: 'Peu commune', rare: 'Rare', mythic: 'Mythique', other: 'Spéciale' };
 const safeUrl = u => (typeof u === 'string' && u.startsWith('https://')) ? u : '';
 
 /* ================= stockage ================= */
@@ -22,6 +23,7 @@ function addCard(c, qty = 1) {
   const k = norm(c.name); if (!k || qty <= 0) return;
   const cur = state.cards[k];
   state.cards[k] = { name: c.name, qty: (cur ? cur.qty : 0) + qty, img: c.img || (cur && cur.img) || '', fr: c.fr || (cur && cur.fr) || '' };
+  if (c.ci != null && c.rar != null) { state.cards[k].ci = c.ci; state.cards[k].rar = c.rar; } else if (cur && cur.ci != null) { state.cards[k].ci = cur.ci; state.cards[k].rar = cur.rar; }
 }
 function setQty(k, qty) { if (!state.cards[k]) return; if (qty <= 0) delete state.cards[k]; else state.cards[k].qty = qty; save(); renderColl(); }
 function reserved(exclude) {
@@ -49,7 +51,8 @@ function pick(card) {
   const iu = face.image_uris || {};
   const name = card.card_faces && card.layout !== 'split' ? card.card_faces[0].name : card.name;
   const printed = card.printed_name || (card.card_faces && card.card_faces[0].printed_name) || '';
-  return { name, img: safeUrl(iu.normal || iu.small || ''), fr: printed && norm(printed) !== norm(name) ? printed : '' };
+  const ci = 'WUBRG'.split('').filter(c => (card.color_identity || []).includes(c)).join('');
+  return { name, img: safeUrl(iu.normal || iu.small || ''), fr: printed && norm(printed) !== norm(name) ? printed : '', ci, rar: RAR[card.rarity] ? card.rarity : (card.rarity ? 'other' : '') };
 }
 /* Retrouve une carte depuis un texte : nom anglais approché, puis nom imprimé (français ou autre langue). */
 async function resolve(text) {
@@ -114,16 +117,43 @@ function renderStats() {
 function renderColl() {
   const q = norm($('q').value), res = reserved(null);
   const keys = Object.keys(state.cards).sort((a, b) => state.cards[a].name.localeCompare(state.cards[b].name));
-  const shown = keys.filter(k => !q || k.includes(q) || norm(state.cards[k].fr).includes(q));
+  const shown = keys.filter(k => {
+    const c = state.cards[k];
+    if (q && !k.includes(q) && !norm(c.fr).includes(q)) return false;
+    if (filt.avail !== 'all') { const free = c.qty - (res[k] ? res[k].n : 0) > 0; if ((filt.avail === 'free') !== free) return false; }
+    if (filt.colors.size) { if (c.ci == null || c.ci === '?') return false; if (![...c.ci].every(x => filt.colors.has(x))) return false; if (filt.colors.has('C') && filt.colors.size === 1 && c.ci) return false; }
+    if (filt.rar.size && !filt.rar.has(c.rar)) return false;
+    return true;
+  });
+  const anyFilter = filt.avail !== 'all' || filt.colors.size || filt.rar.size;
   if (!keys.length) { $('cmeta').textContent = ''; $('clist').innerHTML = '<li class="empty"><b>Ta collection est vide</b>Scanne une carte ou colle une liste depuis l’onglet Scanner.</li>'; return; }
   const s = shown.length > 1 ? 's' : '';
-  $('cmeta').textContent = shown.length + ' carte' + s + (q ? ' trouvée' + s : ' différente' + s) + (shown.length > 300 ? ', 300 affichées : affine ta recherche.' : '');
+  $('cmeta').textContent = shown.length + ' carte' + s + (q || anyFilter ? ' trouvée' + s : ' différente' + s) + (shown.length > 300 ? ', 300 affichées : affine ta recherche.' : '');
   $('clist').innerHTML = shown.slice(0, 300).map(k => {
     const c = state.cards[k], r = res[k];
     return '<li class="item" data-k="' + esc(k) + '">' + (c.img ? '<img class="th" loading="lazy" src="' + esc(c.img) + '" alt="">' : '<span class="th"></span>') +
       '<span class="nm">' + esc(c.name) + '</span><span class="step"><button data-d="-1" aria-label="Retirer un exemplaire">−</button><b>' + c.qty + '</b><button data-d="1" aria-label="Ajouter un exemplaire">+</button></span>' +
-      '<span class="sub">' + (c.fr ? esc(c.fr) + ' ' : '') + (r ? r.decks.map(d => '<span class="chip">' + esc(d) + '</span>').join('') + (r.n >= c.qty ? 'toutes prises' : '') : '') + '</span></li>';
+      '<span class="sub">' + manaDots(c.ci) + (RAR[c.rar] ? '<span class="rar r-' + esc(c.rar) + '">' + RAR[c.rar] + '</span> ' : '') + (c.fr ? esc(c.fr) + ' ' : '') + (r ? r.decks.map(d => '<span class="chip">' + esc(d) + '</span>').join('') + (r.n >= c.qty ? 'toutes prises' : '') : '') + '</span></li>';
   }).join('') || '<li class="empty">Aucune carte ne correspond.</li>';
+}
+const manaDots = ci => ci == null || ci === '?' ? '' : '<span class="dots">' + (ci ? [...ci] : ['C']).map(x => '<i class="m' + x + '"></i>').join('') + '</span>';
+const filt = { avail: 'all', colors: new Set(), rar: new Set() };
+/* Complète couleurs et rareté des cartes ajoutées avant ces filtres, par lots de 75 sur Scryfall. */
+let backfilling = false;
+async function backfill() {
+  if (backfilling || !navigator.onLine) return;
+  const todo = Object.keys(state.cards).filter(k => state.cards[k].ci == null);
+  if (!todo.length) return;
+  backfilling = true;
+  try {
+    for (let i = 0; i < todo.length; i += 75) {
+      const chunk = todo.slice(i, i + 75);
+      const r = await sf('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers: chunk.map(k => ({ name: state.cards[k].name })) }) });
+      const got = new Map(((r && r.data) || []).map(c => { const p = pick(c); return [norm(p.name), p]; }));
+      for (const k of chunk) { const c = state.cards[k]; if (!c) continue; const p = got.get(k); c.ci = p ? p.ci : '?'; c.rar = p ? p.rar : ''; }
+    }
+    save(); if (!$('v-coll').hidden) renderColl();
+  } catch (e) {} finally { backfilling = false; }
 }
 let review = [];
 function renderReview() {
@@ -313,7 +343,7 @@ const cloud = (() => {
       const g = JSON.parse(guest);
       if (!Object.keys(state.cards).length && !Object.keys(state.decks).length) { state = g; guest = null; push(true); }
     }
-    storeLocal(); renderStats(); renderAccount();
+    storeLocal(); renderStats(); renderAccount(); backfill();
     if (!$('v-coll').hidden) renderColl(); if (!$('v-deck').hidden) renderDecks();
     status(!navigator.onLine ? 'Hors ligne : les changements partiront au retour du réseau.' : pending ? 'Enregistrement…' : 'Synchronisé');
   }
@@ -438,6 +468,15 @@ $('b-add').onclick = () => { let n = 0; for (const r of review) if (r.ok) { addC
 $('b-cancel').onclick = () => { review = []; renderReview(); };
 
 $('q').oninput = renderColl;
+$('filters').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.av) filt.avail = b.dataset.av;
+  else if (b.dataset.col) { const x = b.dataset.col; filt.colors.has(x) ? filt.colors.delete(x) : filt.colors.add(x); }
+  else if (b.dataset.rar) { const x = b.dataset.rar; filt.rar.has(x) ? filt.rar.delete(x) : filt.rar.add(x); }
+  else if (b.dataset.reset != null) { filt.avail = 'all'; filt.colors.clear(); filt.rar.clear(); }
+  for (const x of $('filters').querySelectorAll('button')) x.setAttribute('aria-pressed', String(x.dataset.av ? filt.avail === x.dataset.av : x.dataset.col ? filt.colors.has(x.dataset.col) : x.dataset.rar ? filt.rar.has(x.dataset.rar) : false));
+  renderColl();
+};
 $('clist').onclick = e => { const b = e.target.closest('button[data-d]'); if (!b) return; const k = b.closest('.item').dataset.k; if (state.cards[k]) setQty(k, state.cards[k].qty + (+b.dataset.d)); };
 $('b-export').onclick = () => {
   const d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -476,5 +515,7 @@ $('a-merge-yes').onclick = () => cloud.mergeGuest(true);
 $('a-merge-no').onclick = () => cloud.mergeGuest(false);
 $('a-email').value = localStorage.getItem('mtg-email') || '';
 cloud.init();
+if (!(window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey)) backfill();
+window.addEventListener('online', backfill);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
