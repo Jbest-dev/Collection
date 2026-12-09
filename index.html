@@ -48,6 +48,7 @@
     <div class="f-info">
       <p class="f-name" id="f-name"></p>
       <p class="hint" id="f-sub"></p>
+      <label class="foilchk"><input type="checkbox" id="f-foil"> <span class="fo on mini">✦ Foil</span> c’est une version foil</label>
       <div class="row"><button class="btn main" id="f-add">+1 à la collection</button><button class="btn" id="f-no">Ce n’est pas ça</button></div>
     </div>
   </div>
@@ -83,7 +84,7 @@
   <div class="panel">
     <input type="search" id="q" placeholder="Chercher dans ma collection…">
     <div class="filters" id="filters">
-      <div class="frow" role="group" aria-label="Disponibilité"><span class="fl">Dispo</span><button data-av="all" aria-pressed="true">Toutes</button><button data-av="free" aria-pressed="false">Disponibles</button><button data-av="taken" aria-pressed="false">Prises</button></div>
+      <div class="frow" role="group" aria-label="Disponibilité"><span class="fl">Dispo</span><button data-av="all" aria-pressed="true">Toutes</button><button data-av="free" aria-pressed="false">Disponibles</button><button data-av="taken" aria-pressed="false">Prises</button><button data-foil aria-pressed="false">✦ Foil</button></div>
       <div class="frow" role="group" aria-label="Couleurs jouables"><span class="fl">Couleurs</span><button data-col="W" aria-pressed="false" title="Blanc"><i class="mW"></i>W</button><button data-col="U" aria-pressed="false" title="Bleu"><i class="mU"></i>U</button><button data-col="B" aria-pressed="false" title="Noir"><i class="mB"></i>B</button><button data-col="R" aria-pressed="false" title="Rouge"><i class="mR"></i>R</button><button data-col="G" aria-pressed="false" title="Vert"><i class="mG"></i>G</button><button data-col="C" aria-pressed="false" title="Incolore"><i class="mC"></i>Incolore</button></div>
       <div class="frow" role="group" aria-label="Rareté"><span class="fl">Rareté</span><button data-rar="common" aria-pressed="false">Commune</button><button data-rar="uncommon" aria-pressed="false">Peu commune</button><button data-rar="rare" aria-pressed="false">Rare</button><button data-rar="mythic" aria-pressed="false">Mythique</button><button data-reset aria-pressed="false" class="reset">Effacer</button></div>
       <p class="hint" style="margin:2px 0 0">Couleurs : montre les cartes jouables dans un deck de ces couleurs (incolores comprises).</p>

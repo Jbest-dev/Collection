@@ -99,3 +99,9 @@ span.f{display:block;font-size:14px;font-weight:600;color:var(--muted);margin:12
 .fcheck h3{margin:0;font:600 18px/1.2 Spectral,Georgia,serif}
 .fsum{margin:8px 0 4px}.fsum b{font:700 22px/1 Spectral,Georgia,serif;color:var(--acc)}
 .fgrp{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
+.fo{display:inline-flex;align-items:center;gap:3px;border:1px dashed var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:1px 8px;font:600 12px/1.6 Figtree,system-ui,sans-serif;cursor:pointer;min-height:24px;vertical-align:middle;margin-right:4px}
+.fo.on{border:0;color:#2B2416;background:linear-gradient(110deg,#F6D98B,#F2A9C9 35%,#A9C9F2 65%,#B7E8C2);box-shadow:inset 0 0 0 1px rgb(255 255 255 / .5)}
+.fo.mini{cursor:default;min-height:0;padding:0 7px;font-size:11px}
+.foilchk{display:flex;align-items:center;gap:6px;margin:8px 0 10px;font-size:14px;cursor:pointer}
+.foilchk input{width:20px;height:20px;accent-color:var(--acc)}
+.rar{white-space:nowrap}

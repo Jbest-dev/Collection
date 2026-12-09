@@ -19,13 +19,17 @@ function storeLocal() { try { localStorage.setItem(KEY, JSON.stringify({ ...stat
 function save() { storeLocal(); renderStats(); cloud.push(); }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-function addCard(c, qty = 1) {
+function addCard(c, qty = 1, foil = 0) {
   const k = norm(c.name); if (!k || qty <= 0) return;
-  const cur = state.cards[k];
-  state.cards[k] = { name: c.name, qty: (cur ? cur.qty : 0) + qty, img: c.img || (cur && cur.img) || '', fr: c.fr || (cur && cur.fr) || '' };
+  const cur = state.cards[k], total = (cur ? cur.qty : 0) + qty, fo = Math.min(total, ((cur && cur.foil) || 0) + Math.max(0, foil || 0));
+  state.cards[k] = { name: c.name, qty: total, img: c.img || (cur && cur.img) || '', fr: c.fr || (cur && cur.fr) || '' };
+  if (fo > 0) state.cards[k].foil = fo;
   if (c.ci != null && c.rar != null) { state.cards[k].ci = c.ci; state.cards[k].rar = c.rar; } else if (cur && cur.ci != null) { state.cards[k].ci = cur.ci; state.cards[k].rar = cur.rar; }
 }
-function setQty(k, qty) { if (!state.cards[k]) return; if (qty <= 0) delete state.cards[k]; else state.cards[k].qty = qty; save(); renderColl(); }
+function setQty(k, qty) { const c = state.cards[k]; if (!c) return; if (qty <= 0) delete state.cards[k]; else { c.qty = qty; if (c.foil > qty) c.foil = qty; } save(); renderColl(); }
+/* Nombre d'exemplaires foil : chaque toucher en ajoute un, puis revient à zéro. */
+function cycleFoil(c) { const f = ((c.foil || 0) + 1) % (c.qty + 1); if (f) c.foil = f; else delete c.foil; }
+const foilBtn = (c, cls) => '<button class="fo' + (c.foil ? ' on' : '') + (cls ? ' ' + cls : '') + '" data-fo title="Toucher pour indiquer combien sont foil">✦' + (c.foil ? ' Foil' + (c.qty > 1 ? ' ' + c.foil + '/' + c.qty : '') : '') + '</button>';
 function reserved(exclude) {
   const r = {};
   for (const id in state.decks) {
@@ -76,12 +80,12 @@ async function resolveMany(lines, onProgress) {
     const chunk = lines.slice(i, i + 75);
     const r = await sf('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers: chunk.map(l => ({ name: l.n.split(' // ')[0] })) }) });
     const found = new Map(((r && r.data) || []).map(c => [norm(pick(c).name), c]));
-    for (const l of chunk) { const c = found.get(l.k); if (c) out.push({ ...pick(c), qty: l.q, ok: true }); else todo.push(l); }
+    for (const l of chunk) { const c = found.get(l.k); if (c) out.push({ ...pick(c), qty: l.q, foil: l.f || 0, ok: true }); else todo.push(l); }
     onProgress && onProgress(out.length, lines.length);
   }
   for (const l of todo) {
     let c = null; try { c = await resolve(l.n); } catch (e) {}
-    out.push(c ? { ...c, qty: l.q, ok: true, from: l.n } : { name: l.n, qty: l.q, ok: false });
+    out.push(c ? { ...c, qty: l.q, foil: l.f || 0, ok: true, from: l.n } : { name: l.n, qty: l.q, foil: 0, ok: false });
     onProgress && onProgress(out.length, lines.length);
   }
   return out;
@@ -89,21 +93,33 @@ async function resolveMany(lines, onProgress) {
 
 /* ================= listes texte ================= */
 function csvCells(line) { const o = []; let cur = '', q = false; for (const ch of line) { if (ch === '"') { q = !q; continue; } if (ch === ',' && !q) { o.push(cur); cur = ''; continue; } cur += ch; } o.push(cur); return o.map(s => s.trim()); }
+/* Retire d'une ligne d'export tout ce qui n'est pas le nom : édition (PLST), numéro (#INV-285, 1082★), finition (*F*, *E*), étiquettes [Ramp] ^Tag^ #tag. */
+function cleanName(n) {
+  n = String(n)
+    .replace(/\s+\[[^\]]*\]/g, '')
+    .replace(/\s+\^[^^]*\^/g, '')
+    .replace(/\s+\*[A-Za-z]+\*/g, '')
+    .replace(/\s+#\S*/g, '')
+    .trim();
+  for (let i = 0; i < 2; i++) n = n.replace(/\s+\([A-Za-z0-9]{2,6}\)(\s+[^\s(]+)?\s*$/, '').trim();
+  return n.trim();
+}
 function parseList(txt) {
   const lines = String(txt).split(/\r?\n/), map = new Map();
   const head = csvCells(lines[0] || '').map(s => s.toLowerCase());
-  const ci = head.findIndex(h => ['count', 'quantity', 'qty'].includes(h)), ni = head.findIndex(h => h === 'name' || h === 'card name');
+  const ci = head.findIndex(h => ['count', 'quantity', 'qty'].includes(h)), ni = head.findIndex(h => h === 'name' || h === 'card name'), fi = head.findIndex(h => ['foil', 'finish', 'printing'].includes(h));
   const csv = ci >= 0 && ni >= 0;
   for (let i = csv ? 1 : 0; i < lines.length; i++) {
-    let l = lines[i].trim(), q = 1, n = l; if (!l || /^(\/\/|#)/.test(l)) continue;
-    if (csv) { const c = csvCells(l); q = parseInt(c[ci], 10) || 1; n = c[ni] || ''; }
+    let l = lines[i].trim(), q = 1, n = l, fo = false; if (!l || /^(\/\/|#)/.test(l)) continue;
+    if (csv) { const c = csvCells(l); q = parseInt(c[ci], 10) || 1; n = c[ni] || ''; fo = fi >= 0 && /^(foil|etched|true|yes|oui|1)$/i.test(c[fi] || ''); }
     else {
       if (/^(commander|commandant|deck|main|mainboard|sideboard|maybeboard|companion|creatures?|lands?|instants?|sorcer(y|ies)|artifacts?|enchantments?|planeswalkers?|battles?|tokens?|other)\s*:?\s*(\(\d+\))?$/i.test(l)) continue;
       const m = l.match(/^(\d+)\s*x?\s+(.+)$/i); if (m) { q = +m[1]; n = m[2]; }
-      n = n.replace(/\s+\*[A-Za-z]+\*/g, '').replace(/\s+\([A-Za-z0-9]{2,6}\)(\s+[\w-]+)?\s*$/, '').replace(/\s+\[[^\]]*\]\s*$/, '').replace(/\s+#\S+/g, '').trim();
+      fo = /\*(F|E)\*|\(\s*foil\s*\)/i.test(n);
+      n = cleanName(n.replace(/\s+\(\s*foil\s*\)/i, ''));
     }
     const k = norm(n); if (!k) continue;
-    const e = map.get(k); if (e) e.q += q; else map.set(k, { q, n: n.trim(), k });
+    const e = map.get(k); if (e) { e.q += q; e.f += fo ? q : 0; } else map.set(k, { q, n: n.trim(), k, f: fo ? q : 0 });
   }
   return [...map.values()];
 }
@@ -123,9 +139,10 @@ function renderColl() {
     if (filt.avail !== 'all') { const free = c.qty - (res[k] ? res[k].n : 0) > 0; if ((filt.avail === 'free') !== free) return false; }
     if (filt.colors.size) { if (c.ci == null || c.ci === '?') return false; if (![...c.ci].every(x => filt.colors.has(x))) return false; if (filt.colors.has('C') && filt.colors.size === 1 && c.ci) return false; }
     if (filt.rar.size && !filt.rar.has(c.rar)) return false;
+    if (filt.foil && !c.foil) return false;
     return true;
   });
-  const anyFilter = filt.avail !== 'all' || filt.colors.size || filt.rar.size;
+  const anyFilter = filt.avail !== 'all' || filt.colors.size || filt.rar.size || filt.foil;
   if (!keys.length) { $('cmeta').textContent = ''; $('clist').innerHTML = '<li class="empty"><b>Ta collection est vide</b>Scanne une carte ou colle une liste depuis l’onglet Scanner.</li>'; return; }
   const s = shown.length > 1 ? 's' : '';
   $('cmeta').textContent = shown.length + ' carte' + s + (q || anyFilter ? ' trouvée' + s : ' différente' + s) + (shown.length > 300 ? ', 300 affichées : affine ta recherche.' : '');
@@ -133,11 +150,11 @@ function renderColl() {
     const c = state.cards[k], r = res[k];
     return '<li class="item" data-k="' + esc(k) + '">' + (c.img ? '<img class="th" loading="lazy" src="' + esc(c.img) + '" alt="">' : '<span class="th"></span>') +
       '<span class="nm">' + esc(c.name) + '</span><span class="step"><button data-d="-1" aria-label="Retirer un exemplaire">−</button><b>' + c.qty + '</b><button data-d="1" aria-label="Ajouter un exemplaire">+</button></span>' +
-      '<span class="sub">' + manaDots(c.ci) + (RAR[c.rar] ? '<span class="rar r-' + esc(c.rar) + '">' + RAR[c.rar] + '</span> ' : '') + (c.fr ? esc(c.fr) + ' ' : '') + (r ? r.decks.map(d => '<span class="chip">' + esc(d) + '</span>').join('') + (r.n >= c.qty ? 'toutes prises' : '') : '') + '</span></li>';
+      '<span class="sub">' + foilBtn(c) + ' ' + manaDots(c.ci) + (RAR[c.rar] ? '<span class="rar r-' + esc(c.rar) + '">' + RAR[c.rar] + '</span> ' : '') + (c.fr ? esc(c.fr) + ' ' : '') + (r ? r.decks.map(d => '<span class="chip">' + esc(d) + '</span>').join('') + (r.n >= c.qty ? 'toutes prises' : '') : '') + '</span></li>';
   }).join('') || '<li class="empty">Aucune carte ne correspond.</li>';
 }
 const manaDots = ci => ci == null || ci === '?' ? '' : '<span class="dots">' + (ci ? [...ci] : ['C']).map(x => '<i class="m' + x + '"></i>').join('') + '</span>';
-const filt = { avail: 'all', colors: new Set(), rar: new Set() };
+const filt = { avail: 'all', colors: new Set(), rar: new Set(), foil: false };
 /* Complète couleurs et rareté des cartes ajoutées avant ces filtres, par lots de 75 sur Scryfall. */
 let backfilling = false;
 async function backfill() {
@@ -160,7 +177,7 @@ function renderReview() {
   $('review').hidden = !review.length;
   $('revlist').innerHTML = review.map((r, i) => '<li class="item" data-i="' + i + '">' + (r.img ? '<img class="th" loading="lazy" src="' + esc(r.img) + '" alt="">' : '<span class="th"></span>') +
     '<span class="nm">' + esc(r.name) + '</span><span class="step"><button data-d="-1" aria-label="Moins">−</button><b>' + r.qty + '</b><button data-d="1" aria-label="Plus">+</button></span>' +
-    '<span class="sub">' + (r.ok ? (r.from && norm(r.from) !== norm(r.name) ? 'depuis « ' + esc(r.from) + ' » · ' : '') + (state.cards[norm(r.name)] ? 'déjà ' + state.cards[norm(r.name)].qty + ' en collection' : 'nouvelle') : '<span class="flag">introuvable sur Scryfall, ne sera pas ajoutée</span>') + '</span></li>').join('');
+    '<span class="sub">' + (r.ok ? foilBtn({ qty: r.qty, foil: r.foil || 0 }) + ' ' : '') + (r.ok ? (r.from && norm(r.from) !== norm(r.name) ? 'depuis « ' + esc(r.from) + ' » · ' : '') + (state.cards[norm(r.name)] ? 'déjà ' + state.cards[norm(r.name)].qty + ' en collection' : 'nouvelle') : '<span class="flag">introuvable sur Scryfall, ne sera pas ajoutée</span>') + '</span></li>').join('');
   const n = review.filter(r => r.ok).reduce((s, r) => s + r.qty, 0);
   $('b-add').textContent = 'Ajouter ' + plural(n, 'carte'); $('b-add').disabled = !n;
 }
@@ -315,8 +332,8 @@ function showFound(c, read) {
 }
 function renderSession() {
   $('session').hidden = !session.length;
-  const counts = new Map(); session.forEach(c => counts.set(c.name, (counts.get(c.name) || 0) + 1));
-  $('sess').innerHTML = [...counts].reverse().map(([n, q]) => '<li><span class="q">' + q + '</span> ' + esc(n) + '</li>').join('');
+  const counts = new Map(); session.forEach(c => { const key = c.name + (c.foil ? '\u0000f' : ''); counts.set(key, (counts.get(key) || 0) + 1); });
+  $('sess').innerHTML = [...counts].reverse().map(([n, q]) => '<li><span class="q">' + q + '</span> ' + esc(n.split('\u0000')[0]) + (n.endsWith('\u0000f') ? ' <span class="fo on mini">✦ Foil</span>' : '') + '</li>').join('');
 }
 
 /* ================= compte et synchro (Firebase) ================= */
@@ -433,7 +450,7 @@ const cloud = (() => {
   /* Ce que voient les amis : seulement les exemplaires libres (non pris par un deck construit). */
   function sharedBuckets() {
     const res = reserved(null), out = {};
-    for (const k in state.cards) { const c = state.cards[k], n = c.qty - (res[k] ? res[k].n : 0); if (n > 0) (out[bucketOf(k)] = out[bucketOf(k)] || {})[k] = { name: c.name, n, img: c.img || '', ci: c.ci == null ? '?' : c.ci, rar: c.rar || '' }; }
+    for (const k in state.cards) { const c = state.cards[k], n = c.qty - (res[k] ? res[k].n : 0); if (n > 0) (out[bucketOf(k)] = out[bucketOf(k)] || {})[k] = { name: c.name, n, img: c.img || '', ci: c.ci == null ? '?' : c.ci, rar: c.rar || '', f: Math.min(c.foil || 0, n) }; }
     return out;
   }
   /* ---- amis : actions ---- */
@@ -469,7 +486,7 @@ const cloud = (() => {
   function mergeGuest(keep) {
     const g = JSON.parse(guest || '{}'); guest = null;
     if (keep) {
-      for (const k in g.cards || {}) { const c = g.cards[k], cur = state.cards[k]; state.cards[k] = { ...c, qty: (cur ? cur.qty : 0) + c.qty }; }
+      for (const k in g.cards || {}) { const c = g.cards[k], cur = state.cards[k]; state.cards[k] = { ...c, qty: (cur ? cur.qty : 0) + c.qty }; const fo = ((cur && cur.foil) || 0) + (c.foil || 0); if (fo) state.cards[k].foil = fo; }
       for (const id in g.decks || {}) if (!state.decks[id]) state.decks[id] = g.decks[id];
     }
     storeLocal(); renderStats(); renderAccount(); push(true);
@@ -553,7 +570,7 @@ function renderFriendView() {
   box.hidden = !f; if (!f) return;
   $('fv-name').textContent = f.name;
   const q = norm($('fv-q').value), keys = Object.keys(f.cards).filter(k => !q || k.includes(q)).sort((a, b) => f.cards[a].name.localeCompare(f.cards[b].name));
-  $('fv-cards').innerHTML = keys.slice(0, 200).map(k => { const c = f.cards[k]; return '<li><span class="q">' + c.n + '</span> ' + esc(c.name) + (state.cards[k] ? '' : ' <small>tu ne l’as pas</small>') + '</li>'; }).join('') || '<li class="hint">Aucune carte.</li>';
+  $('fv-cards').innerHTML = keys.slice(0, 200).map(k => { const c = f.cards[k]; return '<li><span class="q">' + c.n + '</span> ' + esc(c.name) + (c.f ? ' <span class="fo on mini">✦ ' + (c.f < c.n ? c.f + ' ' : '') + 'Foil</span>' : '') + (state.cards[k] ? '' : ' <small>tu ne l’as pas</small>') + '</li>'; }).join('') || '<li class="hint">Aucune carte.</li>';
   const dk = Object.keys(f.decks).sort((a, b) => String(f.decks[a].name).localeCompare(String(f.decks[b].name)));
   $('fv-decks').innerHTML = dk.map(id => { const d = f.decks[id], n = (d.lines || []).reduce((s, l) => s + (Number(l.q) || 1), 0);
     return '<li class="item" data-d="' + esc(id) + '"><span></span><span class="nm">' + esc(d.name) + ' <small class="hint">' + n + ' cartes' + (d.built ? ' · construit' : '') + '</small></span><span class="step" style="grid-row:1 / span 2"><button class="btn" data-a="cmp" style="width:auto;height:auto">Comparer</button></span></li>'; }).join('') || '<li class="hint">Aucun deck.</li>';
@@ -573,9 +590,9 @@ $('b-read').onclick = () => { if (stream) readCanvas(grabBand()); };
 let torch = false;
 $('b-torch').onclick = async () => { try { torch = !torch; await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch }] }); } catch (e) {} };
 $('photo').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) readPhoto(f); };
-$('f-add').onclick = () => { if (!current) return; addCard(current, 1); session.push(current); save(); renderSession(); $('found').hidden = true; $('scanmsg').className = 'status'; $('scanmsg').textContent = current.name + ' ajoutée.'; current = null; };
+$('f-add').onclick = () => { if (!current) return; const fo = $('f-foil').checked; addCard(current, 1, fo ? 1 : 0); session.push({ ...current, foil: fo }); $('f-foil').checked = false; save(); renderSession(); $('found').hidden = true; $('scanmsg').className = 'status'; $('scanmsg').textContent = current.name + ' ajoutée.'; current = null; };
 $('f-no').onclick = () => { $('found').hidden = true; current = null; $('m-name').focus(); };
-$('b-undo').onclick = () => { const c = session.pop(); if (!c) return; const k = norm(c.name); if (state.cards[k]) setQty(k, state.cards[k].qty - 1); save(); renderSession(); };
+$('b-undo').onclick = () => { const c = session.pop(); if (!c) return; const k = norm(c.name), cur = state.cards[k]; if (cur) { if (c.foil && cur.foil) { cur.foil--; if (!cur.foil) delete cur.foil; } setQty(k, cur.qty - 1); } save(); renderSession(); };
 
 let acTimer = null, acCtl = null;
 $('m-name').oninput = () => {
@@ -604,8 +621,13 @@ $('b-mlist').onclick = async () => {
   catch (e) { m.className = 'status err'; m.textContent = 'Recherche impossible (connexion ?).'; }
   finally { $('b-mlist').disabled = false; }
 };
-$('revlist').onclick = e => { const b = e.target.closest('button[data-d]'); if (!b) return; const i = +b.closest('.item').dataset.i; review[i].qty += +b.dataset.d; if (review[i].qty <= 0) review.splice(i, 1); renderReview(); };
-$('b-add').onclick = () => { let n = 0; for (const r of review) if (r.ok) { addCard(r, r.qty); n += r.qty; } review = []; save(); renderReview(); $('listmsg').textContent = plural(n, 'carte') + ' ajoutée' + (n > 1 ? 's' : '') + ' à ta collection.'; };
+$('revlist').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return; const r = review[+b.closest('.item').dataset.i]; if (!r) return;
+  if (b.dataset.fo != null) { const o = { qty: r.qty, foil: r.foil || 0 }; cycleFoil(o); r.foil = o.foil || 0; }
+  else if (b.dataset.d) { r.qty += +b.dataset.d; if (r.foil > r.qty) r.foil = r.qty; if (r.qty <= 0) review.splice(review.indexOf(r), 1); }
+  renderReview();
+};
+$('b-add').onclick = () => { let n = 0; for (const r of review) if (r.ok) { addCard(r, r.qty, r.foil || 0); n += r.qty; } review = []; save(); renderReview(); $('listmsg').textContent = plural(n, 'carte') + ' ajoutée' + (n > 1 ? 's' : '') + ' à ta collection.'; };
 $('b-cancel').onclick = () => { review = []; renderReview(); };
 
 $('q').oninput = renderColl;
@@ -614,11 +636,15 @@ $('filters').onclick = e => {
   if (b.dataset.av) filt.avail = b.dataset.av;
   else if (b.dataset.col) { const x = b.dataset.col; filt.colors.has(x) ? filt.colors.delete(x) : filt.colors.add(x); }
   else if (b.dataset.rar) { const x = b.dataset.rar; filt.rar.has(x) ? filt.rar.delete(x) : filt.rar.add(x); }
-  else if (b.dataset.reset != null) { filt.avail = 'all'; filt.colors.clear(); filt.rar.clear(); }
-  for (const x of $('filters').querySelectorAll('button')) x.setAttribute('aria-pressed', String(x.dataset.av ? filt.avail === x.dataset.av : x.dataset.col ? filt.colors.has(x.dataset.col) : x.dataset.rar ? filt.rar.has(x.dataset.rar) : false));
+  else if (b.dataset.foil != null) filt.foil = !filt.foil;
+  else if (b.dataset.reset != null) { filt.avail = 'all'; filt.colors.clear(); filt.rar.clear(); filt.foil = false; }
+  for (const x of $('filters').querySelectorAll('button')) x.setAttribute('aria-pressed', String(x.dataset.av ? filt.avail === x.dataset.av : x.dataset.col ? filt.colors.has(x.dataset.col) : x.dataset.rar ? filt.rar.has(x.dataset.rar) : x.dataset.foil != null ? filt.foil : false));
   renderColl();
 };
-$('clist').onclick = e => { const b = e.target.closest('button[data-d]'); if (!b) return; const k = b.closest('.item').dataset.k; if (state.cards[k]) setQty(k, state.cards[k].qty + (+b.dataset.d)); };
+$('clist').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return; const k = b.closest('.item').dataset.k, c = state.cards[k]; if (!c) return;
+  if (b.dataset.fo != null) { cycleFoil(c); save(); renderColl(); } else if (b.dataset.d) setQty(k, c.qty + (+b.dataset.d));
+};
 $('b-export').onclick = () => {
   const d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'mtg-collection', version: 1, ...state }, null, 1)], { type: 'application/json' }));
@@ -633,7 +659,7 @@ $('restore').onchange = async e => {
     $('b-restore-ok').onclick = () => { state = { cards: pendingRestore.cards || {}, decks: pendingRestore.decks || {} }; pendingRestore = null; save(); renderColl(); m.textContent = 'Collection restaurée.'; };
   } catch (err) { m.className = 'status err'; m.textContent = 'Ce fichier n’est pas une sauvegarde de collection.'; }
 };
-$('b-copy').onclick = () => copy(Object.values(state.cards).sort((a, b) => a.name.localeCompare(b.name)).map(c => c.qty + ' ' + c.name).join('\n'), 'bkmsg', 'Liste copiée.');
+$('b-copy').onclick = () => copy(Object.values(state.cards).sort((a, b) => a.name.localeCompare(b.name)).flatMap(c => [c.qty - (c.foil || 0) > 0 ? (c.qty - (c.foil || 0)) + ' ' + c.name : '', c.foil ? c.foil + ' ' + c.name + ' *F*' : ''].filter(Boolean)).join('\n'), 'bkmsg', 'Liste copiée (les foils sont marqués *F*).');
 
 $('b-cmp').onclick = () => { fcheckOpen = false; compare(); };
 $('dl').onclick = e => {
