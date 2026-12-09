@@ -540,6 +540,26 @@ const cloud = (() => {
 
 /* ================= amis : affichage ================= */
 let viewFriend = null, fvMissingOnly = false;
+/* Nom de carte avec aperçu de l'image au survol (ou au toucher sur téléphone). */
+const imgOk = u => typeof u === 'string' && /^https:\/\/cards\.scryfall\.io\//.test(u);
+const cardName = (n, img) => imgOk(img) ? '<span class="cn" data-img="' + esc(img) + '" tabindex="0">' + esc(n) + '</span>' : esc(n);
+(() => {
+  const pv = document.createElement('img'); pv.className = 'preview'; pv.alt = ''; pv.hidden = true; document.body.appendChild(pv);
+  let cur = null;
+  const place = (x, y) => { const w = 244, h = 340, m = 12; let L = x + 18, T = y - h / 2;
+    if (L + w > innerWidth - m) L = x - w - 18; if (L < m) L = Math.max(m, (innerWidth - w) / 2);
+    T = Math.min(Math.max(m, T), innerHeight - h - m); pv.style.left = L + 'px'; pv.style.top = T + 'px'; };
+  const show = (el, x, y) => { cur = el; pv.src = el.dataset.img; pv.hidden = false; place(x, y); };
+  const hide = () => { cur = null; pv.hidden = true; };
+  document.addEventListener('pointerover', e => { if (e.pointerType !== 'mouse') return; const el = e.target.closest('.cn[data-img]'); if (el) show(el, e.clientX, e.clientY); });
+  document.addEventListener('pointermove', e => { if (cur && e.pointerType === 'mouse') place(e.clientX, e.clientY); });
+  document.addEventListener('pointerout', e => { if (e.pointerType === 'mouse' && cur && !cur.contains(e.relatedTarget)) hide(); });
+  document.addEventListener('click', e => { const el = e.target.closest('.cn[data-img]'); if (el && e.pointerType !== 'mouse') { if (cur === el) hide(); else { const r = el.getBoundingClientRect(); show(el, r.left, r.top + r.height / 2); } } else if (!el) hide(); });
+  let lastPtr = 0; document.addEventListener('pointerdown', () => { lastPtr = Date.now(); }, true);
+  document.addEventListener('focusin', e => { const el = e.target.closest && e.target.closest('.cn[data-img]'); if (el && !cur && Date.now() - lastPtr > 600) { const r = el.getBoundingClientRect(); show(el, r.right, r.top + r.height / 2); } });
+  document.addEventListener('focusout', e => { if (e.target.closest && e.target.closest('.cn[data-img]')) hide(); });
+  addEventListener('scroll', hide, { passive: true });
+})();
 function friendsHave(k) { const out = []; const F = cloud.friends; for (const fid in F) { const c = F[fid].cards[k]; if (c && c.n > 0) out.push({ fid, name: F[fid].name, n: c.n }); } return out; }
 function lastCmpShown() { return !!$('dlist').value.trim(); }
 function renderFriends() {
@@ -561,9 +581,9 @@ function renderFriends() {
 function renderWho() {
   const q = norm($('fr-q').value), out = $('fr-who'); if (!q) { out.innerHTML = ''; return; }
   const F = cloud.friends, hits = [];
-  for (const fid in F) for (const k in F[fid].cards) if (k.includes(q)) hits.push({ k, name: F[fid].cards[k].name, who: F[fid].name, n: F[fid].cards[k].n });
+  for (const fid in F) for (const k in F[fid].cards) if (k.includes(q)) hits.push({ k, name: F[fid].cards[k].name, who: F[fid].name, n: F[fid].cards[k].n, img: F[fid].cards[k].img });
   hits.sort((a, b) => a.name.localeCompare(b.name) || a.who.localeCompare(b.who));
-  out.innerHTML = hits.slice(0, 60).map(h => '<li><span class="q">' + h.n + '</span> ' + esc(h.name) + ' <small>chez ' + esc(h.who) + (state.cards[h.k] ? ' · tu en as ' + state.cards[h.k].qty : '') + '</small></li>').join('') || '<li class="hint">Aucun ami n’a cette carte de libre.</li>';
+  out.innerHTML = hits.slice(0, 60).map(h => '<li><span class="q">' + h.n + '</span> ' + cardName(h.name, h.img) + ' <small>chez ' + esc(h.who) + (state.cards[h.k] ? ' · tu en as ' + state.cards[h.k].qty : '') + '</small></li>').join('') || '<li class="hint">Aucun ami n’a cette carte de libre.</li>';
 }
 function renderFriendView() {
   const box = $('fr-view'), f = viewFriend && cloud.friends[viewFriend];
@@ -573,7 +593,7 @@ function renderFriendView() {
   const shownK = fvMissingOnly ? keys.filter(k => !state.cards[k]) : keys;
   $('fv-meta').textContent = shownK.length + ' carte' + (shownK.length > 1 ? 's' : '') + (shownK.length > 200 ? ', 200 affichées : affine ta recherche' : '');
   $('fv-cards').innerHTML = shownK.slice(0, 200).map(k => { const c = f.cards[k], own = state.cards[k];
-    return '<li class="own-' + (own ? 'y' : 'n') + '"><span class="ow" title="' + (own ? 'Tu l’as (' + own.qty + ')' : 'Tu ne l’as pas') + '" aria-label="' + (own ? 'Tu l’as' : 'Tu ne l’as pas') + '"></span><span class="q">' + c.n + '</span> ' + esc(c.name) + (c.f ? ' <span class="fo on mini">✦ ' + (c.f < c.n ? c.f + ' ' : '') + 'Foil</span>' : '') + '</li>'; }).join('') || '<li class="hint">' + (fvMissingOnly ? 'Tu as déjà toutes ses cartes libres.' : 'Aucune carte.') + '</li>';
+    return '<li class="own-' + (own ? 'y' : 'n') + '"><span class="ow" title="' + (own ? 'Tu l’as (' + own.qty + ')' : 'Tu ne l’as pas') + '" aria-label="' + (own ? 'Tu l’as' : 'Tu ne l’as pas') + '"></span><span class="q">' + c.n + '</span> ' + cardName(c.name, c.img) + (c.f ? ' <span class="fo on mini">✦ ' + (c.f < c.n ? c.f + ' ' : '') + 'Foil</span>' : '') + '</li>'; }).join('') || '<li class="hint">' + (fvMissingOnly ? 'Tu as déjà toutes ses cartes libres.' : 'Aucune carte.') + '</li>';
   const dk = Object.keys(f.decks).sort((a, b) => String(f.decks[a].name).localeCompare(String(f.decks[b].name)));
   $('fv-decks').innerHTML = dk.map(id => { const d = f.decks[id], n = (d.lines || []).reduce((s, l) => s + (Number(l.q) || 1), 0);
     return '<li class="item" data-d="' + esc(id) + '"><span></span><span class="nm">' + esc(d.name) + ' <small class="hint">' + n + ' cartes' + (d.built ? ' · construit' : '') + '</small></span><span class="step" style="grid-row:1 / span 2"><button class="btn" data-a="cmp" style="width:auto;height:auto">Comparer</button></span></li>'; }).join('') || '<li class="hint">Aucun deck.</li>';
@@ -696,6 +716,16 @@ $('fv-close').onclick = () => { viewFriend = null; renderFriendView(); };
 $('fv-remove').onclick = e => { const b = e.currentTarget; if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = 'Confirmer ?'; return; } b.dataset.c = ''; b.textContent = 'Retirer cet ami'; cloud.removeFriend(viewFriend); viewFriend = null; };
 $('fv-decks').onclick = e => { const b = e.target.closest('[data-a=cmp]'); if (!b) return; const f = cloud.friends[viewFriend], d = f && f.decks[b.closest('.item').dataset.d]; if (!d) return;
   curDeck = null; $('dname').value = d.name + ' (de ' + f.name + ')'; $('dlist').value = (d.lines || []).map(l => l.q + ' ' + l.n).join('\n'); show('deck'); compare(); };
+/* Rafraîchir : récupère la dernière version publiée puis recharge, sans quitter l'appli. */
+$('a-refresh').onclick = async () => {
+  const b = $('a-refresh'); b.disabled = true; b.textContent = 'Mise à jour…';
+  try {
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    if (reg) { await reg.update(); if (reg.waiting) reg.waiting.postMessage('skip'); }
+  } catch (e) {}
+  location.reload();
+};
+if (navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => { const sw = r && (r.active || r.waiting); if (!sw) return; caches.keys().then(k => { const v = k.find(x => x.startsWith('shell-')); if (v) $('a-ver').textContent = 'Version ' + v.slice(6); }); }).catch(() => {});
 cloud.init();
 if (!(window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey)) backfill();
 window.addEventListener('online', backfill);
